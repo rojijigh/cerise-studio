@@ -27,7 +27,7 @@ import {
   unionRect,
 } from '../lib/splitPlan.ts';
 import { blobToRaw, rawToCanvas } from './imageio.ts';
-import { type Model, splitLocal } from './model.ts';
+import { type Model, rebuildFromLayout, splitLocal } from './model.ts';
 import type { Layout, RawImage } from '../core/types.ts';
 
 const MAX_REFERENCE_BYTES = 3.8 * 1024 * 1024;
@@ -90,7 +90,7 @@ const CROP_RATIO: Record<CropId, Ratio> = { eyes: '16:9', face: '3:4' };
 export async function prepareSplit(source: Blob, layout?: Partial<Layout>): Promise<SplitCtx> {
   const ref = await prepareReference(source);
   const raw = await blobToRaw(ref.blob, 2048);
-  const local = splitLocal('source', raw);
+  let local = splitLocal('source', raw);
   // a layout given in pixels of the source picture replaces the one found in it (local detection is unreliable on pale hair).
   // The source is assumed to have a supported ratio already, so the reference canvas is just the source scaled.
   if (layout) {
@@ -98,22 +98,32 @@ export async function prepareSplit(source: Blob, layout?: Partial<Layout>): Prom
     const k = raw.width / src.width;
     src.close();
     const box = (r: Rect): Rect => ({ h: r.h * k, w: r.w * k, x: r.x * k, y: r.y * k });
-    const l = local.layout;
+    const l = structuredClone(local.layout);
     if (layout.face) l.face = box(layout.face);
     if (layout.eyeL) l.eyeL = box(layout.eyeL);
     if (layout.eyeR) l.eyeR = box(layout.eyeR);
     if (layout.mouth) l.mouth = box(layout.mouth);
     l.axisX = layout.axisX !== undefined ? layout.axisX * k : l.face.x + l.face.w / 2;
     l.neckY = layout.neckY !== undefined ? layout.neckY * k : l.face.y + l.face.h;
+    local = rebuildFromLayout(local, l);
   }
-  const lay = local.layout;
+  return { crops: await makeCloseups(raw, local.layout), local, raw, ref, uploads: new Map() };
+}
+
+/** Rebuild both local segmentation and the actual references sent to Google. Coordinates are on the padded reference. */
+export async function recalibrateSplit(ctx: SplitCtx, layout: Layout): Promise<SplitCtx> {
+  const local = rebuildFromLayout(ctx.local, layout);
+  return { ...ctx, local, crops: await makeCloseups(ctx.raw, local.layout), uploads: new Map() };
+}
+
+async function makeCloseups(raw: RawImage, lay: Layout): Promise<SplitCtx['crops']> {
   const rects = {
     eyes: expandRect(unionRect(lay.eyeL, lay.eyeR), 0.25, 1.2, raw.width, raw.height),
     face: expandRect(lay.face, 0.3, 0.3, raw.width, raw.height),
   };
   const crops = new Map<CropId, { blob: Blob; geom: CloseupGeom }>();
   for (const id of ['face', 'eyes'] as CropId[]) crops.set(id, await cropCloseup(raw, rects[id], CROP_RATIO[id]));
-  return { crops, local, raw, ref, uploads: new Map() };
+  return crops;
 }
 
 /** What a layer is, in words: the part of its prompt a person can edit. */
