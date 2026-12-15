@@ -948,6 +948,7 @@ const ja: Dict = {
 };
 
 const en: Dict = {
+  fps: 'FPS',
   'wb.noCredits': 'Out of credits',
   'wb.noCreditsBody': 'Generating spends credits from your LobeHub account. Top up on LobeHub, come back and press "Retry after top-up".',
   'wb.topUp': 'Top up on LobeHub',
@@ -1011,13 +1012,13 @@ const en: Dict = {
   'draft.discard': 'Discard changes',
   'draft.neverSaved': 'Not saved yet. Use Save to works (bottom left) to make it a work.',
   'meshBtn': 'Mesh',
-  'explode.btn': '3D layers',
+  'explode.btn': '3D layer view',
   'explode.hint': 'Pull the layers apart along Z and inspect the stack in perspective',
   'explode.amount': '3D Z-axis explode',
   'explode.reset': 'Reset view',
   'explode.tip': 'Drag the stage to orbit, right-drag to pan, scroll to zoom.',
   'stageBg': 'Stage background',
-  'stageBg.grid': 'Grid',
+  'stageBg.grid': 'Grid lines',
   'stageBg.alpha': 'Alpha',
   'stageBg.green': 'Green',
   'stageBg.dark': 'Dark',
@@ -1562,25 +1563,16 @@ export function getLang(): Lang {
   return lang;
 }
 
+// Language switches apply to the current open editor only. Every new launch starts in English.
 export function setLang(l: Lang): void {
   lang = l;
-  try {
-    localStorage.setItem('cerise-lang', l);
-  } catch {
-    /* ignore */
-  }
 }
 
 export function initLang(): void {
-  try {
-    const s = localStorage.getItem('cerise-lang') as Lang | null;
-    if (s && dicts[s]) lang = s;
-  } catch {
-    /* ignore */
-  }
-  if (typeof document !== 'undefined') document.documentElement.lang = lang === 'zh' ? 'zh-CN' : lang;
+  lang = 'en';
+  if (typeof document !== 'undefined') document.documentElement.lang = 'en';
 }
 
 export const t = (key: string): string => dicts[lang][key] ?? dicts.en[key] ?? key;
-export const paramLabel = (id: string): string => LABELS[id]?.[lang] ?? id;
-export const partLabel = (id: string): string => PART_LABELS[id]?.[lang] ?? id;
+export const paramLabel = (id: string): string => LABELS[id]?.[lang] ?? LABELS[id]?.en ?? id;
+export const partLabel = (id: string): string => PART_LABELS[id]?.[lang] ?? PART_LABELS[id]?.en ?? id;
