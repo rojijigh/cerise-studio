@@ -249,7 +249,7 @@ export function fallbackFeatureBoxes(face: Box, axisX: number): Pick<Layout, 'ey
  * Detect face, eyes, mouth and the neck line from a single illustration.
  * Works on a <=512px analysis copy and maps the result back to full resolution.
  */
-export function detectLayout(src: RawImage, fgFull?: Uint8Array): Layout | null {
+function detectSkinLayout(src: RawImage, fgFull?: Uint8Array): Layout | null {
   const fullFg = fgFull ?? extractForeground(src);
   const boundsFull = bboxOfMask(fullFg, src.width, src.height);
   if (!boundsFull) return null;
@@ -419,7 +419,7 @@ export function detectLayout(src: RawImage, fgFull?: Uint8Array): Layout | null 
     return !strand && b.y > face.y + 1 && c.area >= Math.max(6, face.w * face.h * 0.0015);
   });
   const rel = (c: Comp) => (c.cy - face.y) / face.h;
-  const eyeCands = blobs.filter((c) => rel(c) > 0.3 && rel(c) < 0.75);
+  const eyeCands = blobs.filter((c) => rel(c) > 0.3 && rel(c) < 0.75 && c.box.h < face.h * .55 && c.box.w < face.w * .58);
   const pick = (left: boolean) =>
     eyeCands
       .filter((c) => (left ? c.cx < axisX - face.w * 0.08 : c.cx > axisX + face.w * 0.08))
@@ -451,6 +451,95 @@ export function detectLayout(src: RawImage, fgFull?: Uint8Array): Layout | null 
     neckY: (face.y + face.h) / scale,
   };
   return sanitizeLayout(layout, src.width, src.height);
+}
+
+/**
+ * For upright, full-body illustrations, look for two similarly sized dark eye features
+ * surrounded by lighter pixels. This is independent of the fixed skin-colour classifier:
+ * peach/blond hair and exposed shoulders may all be joined in its skin component.
+ * Only a strong, upper-head pair is allowed to replace an inconsistent legacy layout.
+ */
+function eyeAnchoredLayout(src: RawImage, legacy: Layout): Layout {
+  if (legacy.bounds.h < 1.35 * legacy.bounds.w) return legacy;
+  const { image: a, scale } = downscale(src, 1024);
+  const { width: w, height: h, data } = a;
+  const fg = extractForeground(a);
+  const bounds = bboxOfMask(fg, w, h);
+  if (!bounds) return legacy;
+  const bh = bounds.h, bw = bounds.w, midX = bounds.x + bw / 2;
+  const top = Math.max(0, Math.floor(bounds.y + bh * .025));
+  const bottom = Math.min(h, Math.ceil(bounds.y + bh * .23));
+  const lum = new Float32Array(w * h);
+  for (let i = 0; i < lum.length; i++) lum[i] = data[i*4]*.299 + data[i*4+1]*.587 + data[i*4+2]*.114;
+  const region = { x: 0, y: top, w, h: Math.max(0, bottom - top) };
+  type Candidate = { box: Box; cx: number; cy: number; bright: number; fill: number };
+  let best: { l: Candidate; r: Candidate; score: number } | undefined;
+  for (const threshold of [45, 65, 85, 105, 125]) {
+    const dark = new Uint8Array(w*h);
+    for (let y = top; y < bottom; y++) for (let x = 0; x < w; x++) {
+      const i = y*w+x;
+      if (fg[i] && lum[i] < threshold) dark[i] = 1;
+    }
+    const candidates: Candidate[] = [];
+    for (const c of components(dark, w, h, 1, region)) {
+      const b = c.box, cx = b.x+b.w/2, cy = b.y+b.h/2;
+      if (b.w < bh*.008 || b.w > bh*.13 || b.h < Math.max(2,bh*.004) || b.h > bh*.09 ||
+          b.w/b.h < .55 || b.w/b.h > 7 || Math.abs(cx-midX) > bw*.34) continue;
+      const fill = c.area/(b.w*b.h);
+      if (fill < .14) continue;
+      const p = Math.max(2, Math.round(b.w*.45));
+      let bright = 0, count = 0;
+      for (let y=Math.max(0,b.y-p); y<Math.min(h,b.y+b.h+p); y++) for (let x=Math.max(0,b.x-p); x<Math.min(w,b.x+b.w+p); x++) {
+        const i=y*w+x;
+        if (!fg[i]) continue;
+        count++;
+        if (lum[i]>170) bright++;
+      }
+      const share = bright/Math.max(1,count);
+      if (share >= .18) candidates.push({box:b,cx,cy,bright:share,fill});
+    }
+    // Bound pair comparisons for illustrations with noisy accessories.
+    candidates.sort((a,b)=>b.box.w*b.box.h-a.box.w*a.box.h);
+    const limited = candidates.slice(0,80);
+    for (const l of limited) for (const r of limited) {
+      const d = r.cx-l.cx, dy = Math.abs(r.cy-l.cy), centre=(l.cx+r.cx)/2;
+      const wr=Math.min(l.box.w,r.box.w)/Math.max(l.box.w,r.box.w);
+      const hr=Math.min(l.box.h,r.box.h)/Math.max(l.box.h,r.box.h);
+      const size=(l.box.w+r.box.w)/(2*d);
+      if (d < bh*.035 || d > bh*.17 || dy > Math.max(3,.16*d) || Math.abs(centre-midX)>bw*.12 ||
+          wr<.48 || hr<.35 || size<.21 || size>.82 || Math.max(l.box.h,r.box.h)>.72*d ||
+          l.box.x+l.box.w>r.box.x) continue;
+      const ey=(l.cy+r.cy)/2;
+      const score=(1-dy/(.16*d+3))*.9+wr*.6+hr*.4+Math.min(l.bright,r.bright)*.7-
+        Math.abs(centre-midX)/bw*3-(ey-bounds.y)/bh*1.4;
+      if (score>=1.65 && (!best || score>best.score)) best={l,r,score};
+    }
+  }
+  if (!best) return legacy;
+  const {l,r}=best, d=r.cx-l.cx, axis=(l.cx+r.cx)/2, ey=(l.cy+r.cy)/2;
+  const oldFace=scaleBox(legacy.face,scale), oldL=scaleBox(legacy.eyeL,scale), oldR=scaleBox(legacy.eyeR,scale);
+  const oldEyeY=(oldL.y+oldL.h/2+oldR.y+oldR.h/2)/2;
+  // Do not replace a good layout just because the second heuristic found another pair.
+  const bad = oldFace.h>2.15*d || oldFace.w>2.85*d || oldFace.y+oldFace.h>ey+1.35*d ||
+    Math.abs(oldEyeY-ey)>.48*d || Math.max(oldL.h,oldR.h)>.85*d || Math.max(oldL.w,oldR.w)>d;
+  if (!bad) return legacy;
+  // Infer conservative cheek/chin proportions from inter-eye distance, not body skin.
+  // The calibration UI still lets users correct these estimates before paid generation.
+  const face=clampBox({x:axis-d,y:ey-.64*d,w:2*d,h:1.55*d},w,h);
+  const ew=Math.max(.52*d,l.box.w*1.16,r.box.w*1.16);
+  const eh=Math.max(.43*d,l.box.h*1.3,r.box.h*1.3);
+  const eyeBox=(c:Candidate):Box=>({x:c.cx-ew/2,y:c.cy-eh*.38,w:ew,h:eh});
+  const mouth={x:axis-.23*d,y:ey+.44*d,w:.46*d,h:.24*d};
+  return sanitizeLayout({
+    ...legacy, axisX:axis/scale, face:scaleBox(face,1/scale),
+    eyeL:scaleBox(eyeBox(l),1/scale), eyeR:scaleBox(eyeBox(r),1/scale),
+    mouth:scaleBox(mouth,1/scale), neckY:(face.y+face.h)/scale,
+  },src.width,src.height);
+}
+
+export function detectLayout(src: RawImage, fgFull?: Uint8Array): Layout | null {
+  const legacy = detectSkinLayout(src, fgFull);
+  return legacy ? eyeAnchoredLayout(src, legacy) : null;
 }
 
 function fallbackLayout(bounds: Box): Layout {
