@@ -16,6 +16,7 @@ import { useSnapshot } from '../../store.tsx';
 import { CreditNotice } from './CreditNotice.tsx';
 import { Gate } from './Gate.tsx';
 import { FaceCalibration } from './FaceCalibration.tsx';
+import { AccessoryAnchors } from './AccessoryAnchors.tsx';
 import type { Workbench } from './useWorkbench.ts';
 
 const HAIR_IDS = new Set(['back_hair', 'front_hair', 'hair_side_l', 'hair_side_r', 'hair_tip_l', 'hair_tip_r', 'ahoge']);
@@ -188,6 +189,7 @@ function Body({ onClose, session, wb }: { onClose: () => void; session: SplitSes
                 <Text fontSize={12} type={'secondary'}>For an open cardigan, jacket or vest over a shirt. Adds two 2K generations ({formatUsd(2 * googleOutputPrice('body_inner'))} image output + tokens). The original body stays intact until both new layers are drawn. The shirt sits behind the skirt, and the jacket sits in front. Leave off for single-piece outfits.</Text>
               </div>
             )}
+            {tier.id === 'ultra' && <AccessoryAnchors key={snap.sourceUrl} session={session} anchors={snap.accessoryAnchors ?? {}} />}
             {tier.id === 'ultra' && (snap.detecting || snap.extras.length > 0) && (
               <Flexbox data-testid="split-extras" gap={6}>
                 <Flexbox align={'center'} aria-expanded={extrasOpen} data-testid="split-extras-toggle" gap={4} horizontal onClick={() => setExtrasOpen(!extrasOpen)} role={'button'} style={{ cursor: 'pointer' }}>

@@ -183,7 +183,7 @@ const SUPERSEDES: Record<string, string[]> = {
  * Builds the layer set from whatever has been drawn so far: drawn layers where there are some, the local split's pieces where there
  * are not yet. So the picture is always a complete (if rougher) model, and gets better as each layer arrives.
  */
-export async function assembleSplit(ctx: SplitCtx, name: string, ids: SplitLayerId[], done: Map<SplitLayerId, DoneLayer>, cache: PlacedCache): Promise<Assembled> {
+export async function assembleSplit(ctx: SplitCtx, name: string, ids: SplitLayerId[], done: Map<SplitLayerId, DoneLayer>, cache: PlacedCache, accessoryAnchors: Record<string, { x: number; y: number }> = {}): Promise<Assembled> {
   const { local, raw } = ctx;
   // the model canvas is the size the model returned for a full-picture layer (the reference canvas until there is one)
   let aiW = ctx.ref.width;
@@ -279,7 +279,11 @@ export async function assembleSplit(ctx: SplitCtx, name: string, ids: SplitLayer
     // an eye drawn in pieces is only shown once its base pieces are all there, else it would sit half-drawn over the local eye
     if (/^eye_(sclera|iris|highlight|lashes)$/.test(id) && !eyeSplitComplete) continue;
     const placed = await placeLayer(id);
-    parts.push(...placed.parts);
+    parts.push(...placed.parts.map(p => {
+      const a = accessoryAnchors[p.id];
+      if (!a) return p;
+      return { ...p, x: Math.round(Math.max(0, Math.min(aiW - p.w, a.x * aiW - p.w / 2))), y: Math.round(Math.max(0, Math.min(aiH - p.h, a.y * aiH - p.h / 2))) };
+    }));
     if (placed.warn) warnings[id] = placed.warn;
   }
 

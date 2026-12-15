@@ -27,6 +27,7 @@ export interface SplitSnapshot {
   assembling: boolean;
   layoutReviewed?: boolean;
   outfitSplit?: boolean;
+  accessoryAnchors?: Record<string, { x: number; y: number }>;
   /** a vision model is looking for accessories */
   detecting: boolean;
   error: string;
@@ -86,6 +87,7 @@ export class SplitSession {
   private readonly chosen = new Set<string>();
   private detected = false;
   private outfitSplit = false;
+  private accessoryAnchors: Record<string, { x: number; y: number }> = {};
   /** while a split is being opened again, nothing may replace the model on the stage: its fine-tuning is kept until a layer is redrawn */
   private muted = false;
 
@@ -258,6 +260,18 @@ export class SplitSession {
     void this.assemble();
   }
 
+  /** Manually place a generated accessory by its centre on the padded reference (normalised 0..1). No AI request. */
+  setAccessoryAnchor(id: string, point: { x: number; y: number } | null): void {
+    if (this.tier.id !== 'ultra' || !['headwear', 'hair_ornament', 'chest_bow', 'waist_ornament'].includes(id)) return;
+    if (point && (!Number.isFinite(point.x) || !Number.isFinite(point.y))) return;
+    const next = { ...this.accessoryAnchors };
+    if (point) next[id] = { x: Math.max(0, Math.min(1, point.x)), y: Math.max(0, Math.min(1, point.y)) };
+    else delete next[id];
+    this.accessoryAnchors = next;
+    this.refresh();
+    void this.assemble();
+  }
+
   /** Optional paired clothing split. Never queues paid work by itself. */
   setOutfitSplit(enabled: boolean): void {
     if (this.tier.id !== 'ultra' || this.active || this.queue.length || this.assembling) return;
@@ -390,7 +404,7 @@ export class SplitSession {
       try {
         const ids = this.ids();
         const usable = new Map([...this.done].filter(([id]) => ids.includes(id)));
-        const split = await assembleSplit(this.ctx, this.snap.name, ids, usable, this.cache);
+        const split = await assembleSplit(this.ctx, this.snap.name, ids, usable, this.cache, this.accessoryAnchors);
         if (this.abort.signal.aborted) break;
         for (const id of ids) {
           const s = this.states.get(id);
@@ -417,6 +431,7 @@ export class SplitSession {
       layers: ids.map((id) => ({ id, ...this.state(id), ...(names.has(id) ? { label: names.get(id) } : {}) })),
       tierId: this.tier.id,
       outfitSplit: this.outfitSplit && this.tier.id === 'ultra',
+      accessoryAnchors: this.accessoryAnchors,
       floorTierId: this.floorTier(),
     };
     for (const l of [...this.listeners]) l();
