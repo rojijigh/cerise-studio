@@ -1,7 +1,11 @@
+import type { Layout } from '../core/types.ts';
+import { faceLayoutIssues, safeDetail } from '../lib/splitDiagnostics.ts';
+import { PART_COLORS, PART_IDS, PART_NAMES, ownershipOverlay } from '../core/segmentation.ts';
+import { rawToCanvas } from './imageio.ts';
 import { NotSignedInError } from '../platform/index.ts';
 import { scaleLayoutHint, type SplitLayoutHint } from '../lib/samples.ts';
-import { type DetectedPart, PACK_EXTRAS, TIERS, type Tier, tierForLayers } from '../lib/splitPlan.ts';
-import { type Assembled, assembleSplit, type DoneLayer, detectExtras, drawLayer, layerDefaultPrompt, type PlacedCache, prepareSplit, type SplitCtx, type SplitLayerId } from './nbSplit.ts';
+import { type DetectedPart, OUTFIT_LAYERS, PACK_EXTRAS, TIERS, type Tier, tierForLayers } from '../lib/splitPlan.ts';
+import { type Assembled, assembleSplit, type DoneLayer, detectExtras, drawLayer, layerDefaultPrompt, type PlacedCache, prepareSplit, recalibrateSplit, type SplitCtx, type SplitLayerId } from './nbSplit.ts';
 
 export type LayerStatus = 'idle' | 'queued' | 'running' | 'done' | 'error';
 
@@ -24,6 +28,10 @@ export interface ExtraPart { checked: boolean; id: string; name: string; nameZh:
 
 export interface SplitSnapshot {
   assembling: boolean;
+  layoutReviewed?: boolean;
+  outfitSplit?: boolean;
+  assemblyError?: string;
+  accessoryAnchors?: Record<string, { x: number; y: number }>;
   /** a vision model is looking for accessories */
   detecting: boolean;
   error: string;
@@ -54,9 +62,9 @@ interface Hooks {
 }
 
 /** Five at once: the five full-canvas layers go out together, the close-ups follow while the first result is already on stage. */
-const PARALLEL = 5;
+const PARALLEL = 1;
 /** A failed draw is tried once more (transient upstream errors, rate limits); a sign-in problem or a stop is not retried. */
-const RETRIES = 1;
+const RETRIES = 0;
 
 /**
  * One picture being split with Nano Banana 3, kept open so it can be looked at and changed: layers are drawn one at a time or
@@ -82,6 +90,8 @@ export class SplitSession {
   private extras: DetectedPart[] = [];
   private readonly chosen = new Set<string>();
   private detected = false;
+  private outfitSplit = false;
+  private accessoryAnchors: Record<string, { x: number; y: number }> = {};
   /** while a split is being opened again, nothing may replace the model on the stage: its fine-tuning is kept until a layer is redrawn */
   private muted = false;
 
@@ -104,8 +114,80 @@ export class SplitSession {
       this.refresh();
       if (opts.assemble !== false) void this.assemble();
     } catch (e) {
-      this.snap = { ...this.snap, error: (e as Error).message, phase: 'error' };
+      this.snap = { ...this.snap, error: safeDetail(e), phase: 'error' };
       this.refresh();
+    }
+  }
+
+  /** The original padded image and exact boxes used to create the AI close-ups. */
+  faceCalibration(): { blob: Blob; layout: Layout; width: number; height: number } | null {
+    if (!this.ctx) return null;
+    return { blob: this.ctx.ref.blob, layout: structuredClone(this.ctx.local.layout), width: this.ctx.raw.width, height: this.ctx.raw.height };
+  }
+
+  /** Actual references sent to the image model, never credentials or request payloads. */
+  referencePreviews(): { id: string; blob: Blob }[] {
+    return this.ctx ? [...this.ctx.crops].map(([id, crop]) => ({ id, blob: crop.blob })) : [];
+  }
+
+  /** Local ownership overlay, downscaled for a phone. This is the detector, not AI output. */
+  detectionPreview(): { url: string; legend: { id:string; name:string; color:string }[]; issues: string[] } | null {
+    const ctx = this.ctx;
+    if (!ctx?.local.owner) return null;
+    const {width,height}=ctx.raw;
+    const k=Math.min(1,650/Math.max(width,height));
+    const canvas=document.createElement('canvas');
+    canvas.width=Math.max(1,Math.round(width*k));
+    canvas.height=Math.max(1,Math.round(height*k));
+    const g=canvas.getContext('2d')!;
+    g.fillStyle='#fff';
+    g.fillRect(0,0,canvas.width,canvas.height);
+    g.drawImage(rawToCanvas(ctx.raw),0,0,canvas.width,canvas.height);
+    g.drawImage(rawToCanvas(ownershipOverlay(ctx.local.owner,width,height)),0,0,canvas.width,canvas.height);
+    return {
+      url:canvas.toDataURL('image/png'),
+      legend:PART_IDS.map(id=>({id,name:PART_NAMES[id],color:'rgb('+PART_COLORS[id].join(',')+')'})),
+      issues:faceLayoutIssues(ctx.local.layout,width,height),
+    };
+  }
+
+  diagnosticReport(): string {
+    const ctx = this.ctx;
+    const layout = ctx?.local.layout;
+    const counts = new Array<number>(PART_IDS.length+1).fill(0);
+    if (ctx?.local.owner) for (const n of ctx.local.owner) if (n<counts.length) counts[n]++;
+    return JSON.stringify({
+      version: 'cerise-diagnostics-1', time: new Date().toISOString(), tier: this.snap.tierId,
+      phase: this.snap.phase, faceConfirmed: !!this.snap.layoutReviewed,
+      referenceSize: ctx ? { width: ctx.raw.width, height: ctx.raw.height } : null,
+      layout: layout ?? null,
+      faceChecks: ctx && layout ? faceLayoutIssues(layout, ctx.raw.width, ctx.raw.height) : [],
+      crops: ctx ? [...ctx.crops].map(([id,crop])=>({id,geometry:crop.geom})) : [],
+      maskOwnership: ctx?.local.owner ? Object.fromEntries(PART_IDS.map((id,i)=>[id,counts[i+1]])) : null,
+      localParts: ctx?.local.parts.map(p=>({id:p.id,x:p.x,y:p.y,w:p.image.width,h:p.image.height})) ?? [],
+      error: safeDetail(this.snap.error), assemblyError: safeDetail(this.snap.assemblyError ?? ''),
+      layers: this.snap.layers.map(l=>({id:l.id,status:l.status,version:l.version,error:safeDetail(l.error),warning:safeDetail(l.warn)})),
+    }, null, 2);
+  }
+
+  async confirmFaceLayout(layout: Layout): Promise<void> {
+    if (!this.ctx || this.active || this.queue.length || this.assembling) throw new Error('Finish the current assembly before confirming.');
+    if (this.done.size) throw new Error('Existing generated layers use the earlier crop. Export them before starting a new split.');
+    const issues = faceLayoutIssues(layout, this.ctx.raw.width, this.ctx.raw.height);
+    if (issues.length) throw new Error(issues.join(' '));
+    const f = layout.face;
+    this.snap = { ...this.snap, layoutReviewed: false, phase: 'preparing' };
+    this.refresh();
+    try {
+      this.ctx = await recalibrateSplit(this.ctx, { ...layout, axisX: f.x + f.w / 2 });
+      this.cache.clear();
+      this.snap = { ...this.snap, layoutReviewed: true, phase: 'ready', error: '' };
+      this.refresh();
+      await this.assemble();
+    } catch (e) {
+      this.snap = { ...this.snap, phase: 'ready', layoutReviewed: false, error: e instanceof Error ? e.message : String(e) };
+      this.refresh();
+      throw e;
     }
   }
 
@@ -114,8 +196,10 @@ export class SplitSession {
     if (!this.ctx) return;
     // the accessories of an ultra split are not looked for again: that would be another paid call over what was already drawn
     this.detected = true;
+    this.snap = { ...this.snap, layoutReviewed: true };
     this.muted = opts.assemble === false;
-    this.setTier((opts.tierId as Tier['id'] | undefined) ?? tierForLayers([...layers.keys()]));
+    this.outfitSplit = OUTFIT_LAYERS.some(id => layers.has(id));
+    this.setTier(this.outfitSplit ? 'ultra' : (opts.tierId as Tier['id'] | undefined) ?? tierForLayers([...layers.keys()]));
     // accessories that came with the layers (a sample pack's ahoge, ears, tail) are listed and kept, as if they had been found
     if (this.tier.id === 'ultra') {
       for (const id of layers.keys()) {
@@ -135,7 +219,7 @@ export class SplitSession {
 
   /** What is needed to open this split again later: the picture it started from and the layers drawn so far. */
   exportState(): { layers: { file: File; id: SplitLayerId }[]; source: Blob; tierId: string } {
-    return { layers: [...this.done].map(([id, d]) => ({ file: d.file, id })), source: this.source, tierId: this.tier.id };
+    return { layers: [...this.done].filter(([id]) => this.outfitSplit || !(OUTFIT_LAYERS as readonly string[]).includes(id)).map(([id, d]) => ({ file: d.file, id })), source: this.source, tierId: this.tier.id };
   }
 
   dispose(): void {
@@ -217,6 +301,26 @@ export class SplitSession {
     void this.assemble();
   }
 
+  /** Manually place a generated accessory by its centre on the padded reference (normalised 0..1). No AI request. */
+  setAccessoryAnchor(id: string, point: { x: number; y: number } | null): void {
+    if (this.tier.id !== 'ultra' || !['headwear', 'hair_ornament', 'chest_bow', 'waist_ornament'].includes(id)) return;
+    if (point && (!Number.isFinite(point.x) || !Number.isFinite(point.y))) return;
+    const next = { ...this.accessoryAnchors };
+    if (point) next[id] = { x: Math.max(0, Math.min(1, point.x)), y: Math.max(0, Math.min(1, point.y)) };
+    else delete next[id];
+    this.accessoryAnchors = next;
+    this.refresh();
+    void this.assemble();
+  }
+
+  /** Optional paired clothing split. Never queues paid work by itself. */
+  setOutfitSplit(enabled: boolean): void {
+    if (this.tier.id !== 'ultra' || this.active || this.queue.length || this.assembling) return;
+    this.outfitSplit = enabled;
+    this.refresh();
+    void this.assemble();
+  }
+
   setPrompt(id: SplitLayerId, text: string): void {
     const s = this.state(id);
     this.states.set(id, { ...s, edited: text !== layerDefaultPrompt(id, this.tier.id, this.chosenExtras()), prompt: text });
@@ -237,7 +341,7 @@ export class SplitSession {
 
   /** Draws the layers (the missing ones by default). A layer already queued or running is left alone. */
   run(ids: SplitLayerId[] = this.pending()): void {
-    if (!this.ctx) return;
+    if (!this.ctx || !this.snap.layoutReviewed) return;
     for (const id of ids) {
       const cur = this.state(id).status;
       if (cur === 'running' || cur === 'queued') continue;
@@ -263,7 +367,7 @@ export class SplitSession {
   }
 
   private ids(): SplitLayerId[] {
-    return [...this.tier.layers, ...(this.tier.id === 'ultra' ? this.chosenExtras().map((e) => e.id) : []), ...this.tier.closeups];
+    return [...this.tier.layers, ...(this.tier.id === 'ultra' ? [...this.chosenExtras().map((e) => e.id), ...(this.outfitSplit ? OUTFIT_LAYERS : [])] : []), ...this.tier.closeups];
   }
 
   private state(id: SplitLayerId): Omit<SplitLayerState, 'id'> {
@@ -322,7 +426,7 @@ export class SplitSession {
       if ((e as Error).name === 'AbortError') return;
       if (e instanceof NotSignedInError) this.hooks.onAuthError();
       // a layer that was drawn before keeps showing while its redraw failed
-      this.patch(id, { error: (e as Error).message, status: this.done.has(id) ? 'done' : 'error' });
+      this.patch(id, { error: safeDetail(e), status: this.done.has(id) ? 'done' : 'error' });
     }
   }
 
@@ -341,7 +445,7 @@ export class SplitSession {
       try {
         const ids = this.ids();
         const usable = new Map([...this.done].filter(([id]) => ids.includes(id)));
-        const split = await assembleSplit(this.ctx, this.snap.name, ids, usable, this.cache);
+        const split = await assembleSplit(this.ctx, this.snap.name, ids, usable, this.cache, this.accessoryAnchors);
         if (this.abort.signal.aborted) break;
         for (const id of ids) {
           const s = this.states.get(id);
@@ -349,8 +453,9 @@ export class SplitSession {
         }
         this.hooks.onAssemble(split, !this.assembledOnce);
         this.assembledOnce = true;
+        this.snap = { ...this.snap, assemblyError: '' };
       } catch (e) {
-        this.snap = { ...this.snap, error: (e as Error).message };
+        this.snap = { ...this.snap, assemblyError: 'Assembly / rig build: ' + safeDetail(e) };
       }
     } while (this.dirty && !this.abort.signal.aborted);
     this.assembling = false;
@@ -367,6 +472,8 @@ export class SplitSession {
       ids,
       layers: ids.map((id) => ({ id, ...this.state(id), ...(names.has(id) ? { label: names.get(id) } : {}) })),
       tierId: this.tier.id,
+      outfitSplit: this.outfitSplit && this.tier.id === 'ultra',
+      accessoryAnchors: this.accessoryAnchors,
       floorTierId: this.floorTier(),
     };
     for (const l of [...this.listeners]) l();

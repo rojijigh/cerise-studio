@@ -2,6 +2,7 @@ import { Block, Button, Checkbox, Flexbox, Modal, Tabs, Text } from '@lobehub/ui
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { ownershipOverlay, PART_COLORS, PART_IDS } from '../../core/segmentation.ts';
+import { symmetricFace } from '../../core/faceSymmetry.ts';
 import type { Box, Layout } from '../../core/types.ts';
 import { partLabel, t } from '../i18n.ts';
 import { rawToCanvas } from '../imageio.ts';
@@ -11,7 +12,7 @@ import { styles } from '../styles.ts';
 type BoxKey = 'face' | 'eyeL' | 'eyeR' | 'mouth';
 const BOXES: BoxKey[] = ['face', 'eyeL', 'eyeR', 'mouth'];
 const COLORS: Record<BoxKey, string> = { face: '#ff7aa8', eyeL: '#46e07a', eyeR: '#b6f23c', mouth: '#ff5050' };
-type Drag = { key: BoxKey | 'neck'; mode: 'move' | 'resize'; sx: number; sy: number; orig: Box; origNeck: number };
+type Drag = { key: BoxKey | 'neck'; mode: 'move' | 'resize'; sx: number; sy: number; orig: Box; origNeck: number; originalLayout: Layout };
 
 function Thumb({ part }: { part: { id: string; image: { width: number; height: number; data: Uint8ClampedArray } } }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -53,6 +54,8 @@ export function SplitInspector() {
   const baseRef = useRef<HTMLCanvasElement | null>(null);
   const overlayRef = useRef<HTMLCanvasElement | null>(null);
   const dragRef = useRef<Drag | null>(null);
+  const [symmetry, setSymmetry] = useState(true);
+  const symmetryRef = useRef(true);
   const [showMask, setShowMask] = useState(true);
   const [cat, setCat] = useState<'all' | Category>('all');
 
@@ -90,6 +93,11 @@ export function SplitInspector() {
     c.moveTo(0, layout.neckY);
     c.lineTo(canvas.width, layout.neckY);
     c.stroke();
+    if (symmetryRef.current) {
+      const x = layout.face.x + layout.face.w / 2;
+      c.strokeStyle = '#62cfff';
+      c.beginPath(); c.moveTo(x, layout.face.y); c.lineTo(x, layout.neckY); c.stroke();
+    }
     c.setLineDash([]);
   }, [studio, showMask]);
 
@@ -131,22 +139,32 @@ export function SplitInspector() {
     if (!h) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     const layout = layoutRef.current!;
-    dragRef.current = { ...h, sx: p.x, sy: p.y, orig: h.key === 'neck' ? { x: 0, y: 0, w: 0, h: 0 } : { ...layout[h.key] }, origNeck: layout.neckY };
+    dragRef.current = { ...h, sx: p.x, sy: p.y, orig: h.key === 'neck' ? { x: 0, y: 0, w: 0, h: 0 } : { ...layout[h.key] }, origNeck: layout.neckY, originalLayout: structuredClone(layout) };
   };
   const onMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const p = toImg(e);
     const drag = dragRef.current;
-    const layout = layoutRef.current!;
     if (!drag) {
       const h = hit(p.x, p.y, p.k);
       e.currentTarget.style.cursor = !h ? 'default' : h.mode === 'resize' ? 'nwse-resize' : h.key === 'neck' ? 'ns-resize' : 'move';
       return;
     }
+    const layout = structuredClone(drag.originalLayout);
     const dx = p.x - drag.sx;
     const dy = p.y - drag.sy;
     if (drag.key === 'neck') layout.neckY = Math.round(drag.origNeck + dy);
-    else if (drag.mode === 'move') layout[drag.key] = { ...drag.orig, x: Math.round(drag.orig.x + dx), y: Math.round(drag.orig.y + dy) };
-    else layout[drag.key] = { ...drag.orig, w: Math.max(8, Math.round(drag.orig.w + dx)), h: Math.max(8, Math.round(drag.orig.h + dy)) };
+    else if (drag.mode === 'move') {
+      layout[drag.key] = { ...drag.orig, x: Math.round(drag.orig.x + dx), y: Math.round(drag.orig.y + dy) };
+      if (symmetryRef.current && drag.key === 'face') {
+        const mx = layout.face.x - drag.orig.x, my = layout.face.y - drag.orig.y;
+        for (const key of ['eyeL', 'eyeR', 'mouth'] as const) layout[key] = { ...layout[key], x: layout[key].x + mx, y: layout[key].y + my };
+        layout.neckY += my;
+      }
+    } else if (symmetryRef.current && drag.key === 'face') {
+      const w = Math.max(8, Math.round(drag.orig.w + 2 * dx));
+      layout.face = { ...drag.orig, x: Math.round(drag.orig.x + (drag.orig.w - w) / 2), w, h: Math.max(8, Math.round(drag.orig.h + dy)) };
+    } else layout[drag.key] = { ...drag.orig, w: Math.max(8, Math.round(drag.orig.w + dx)), h: Math.max(8, Math.round(drag.orig.h + dy)) };
+    layoutRef.current = symmetryRef.current ? symmetricFace(layout, drag.key === 'eyeL' || drag.key === 'eyeR' ? drag.key : undefined) : layout;
     draw(true);
   };
   const onUp = () => {
@@ -164,6 +182,7 @@ export function SplitInspector() {
           <div className={styles.checker} style={{ overflow: 'hidden', touchAction: 'none' }}>
             <canvas onPointerCancel={onUp} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} ref={setCanvas} style={{ display: 'block', height: 'auto', width: '100%' }} />
           </div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 36 }}><input type="checkbox" checked={symmetry} onChange={e => { symmetryRef.current = e.target.checked; setSymmetry(e.target.checked); dragRef.current = null; if (e.target.checked && layoutRef.current) { layoutRef.current = symmetricFace(layoutRef.current); studio.relayout(layoutRef.current); } draw(true); }} /> Symmetry lock</label>
           <Text fontSize={12} type={'secondary'}>{t('splitHelp')}</Text>
           <Flexbox gap={12} horizontal style={{ flexWrap: 'wrap' }}>
             {PART_IDS.map((id) => {

@@ -27,23 +27,25 @@ export const LAYER_PREFIX =
   'Output ONE transparent PNG layer of this illustration for a Live2D rig, same canvas, same position and scale as the input, fully transparent everywhere except the layer, no background. The layer is: ';
 
 const HAIR_SIDE_PROMPT = (side: 'LEFT' | 'RIGHT') =>
-  `only the side hair locks on the ${side} side of the image: the long locks that frame the face and fall past the cheek and jaw down to the shoulder, down to where the tip piece begins. Complete the outline that the bangs, the face and the shoulder covered, so each lock is a whole shape with its own rounded root. No bangs, no crown, no tip hair below the shoulder, no face, no skin, no clothes.`;
+  `only the side hair locks on the ${side} side of the image: the long locks that frame the face and fall past the cheek and jaw down to the shoulder, down to where the tip piece begins. Complete the outline that the bangs, the face and the shoulder covered, so each lock is a whole shape with its own rounded root. No bangs, no crown, no tip hair below the shoulder, no face, no skin, no clothes, no arms, no armour, no gauntlets, no robotic components or mechanical cables. Draw only actual hair strands growing from the head; matching colour or overlapping hair is not sufficient. If no such hair exists, output an empty transparent canvas.`;
 const HAIR_TIP_PROMPT = (side: 'LEFT' | 'RIGHT') =>
-  `only the loose hair ends on the ${side} side of the image: everything that hangs below the shoulder line (the tips of the side locks and of the back hair on that side). Complete the outline that the body, arm and other hair covered, so each tip is a whole pointed shape with a clean root edge at the top. No bangs, no crown, no face, no skin, no clothes.`;
+  `only the loose hair ends on the ${side} side of the image: everything that hangs below the shoulder line (the tips of the side locks and of the back hair on that side). Complete the outline that the body, arm and other hair covered, so each tip is a whole pointed shape with a clean root edge at the top. No bangs, no crown, no face, no skin, no clothes, no arms, no armour, no gauntlets, no mechanical appendages, cables or tails. Draw only actual strands of hair. Do not move, rotate or rescale the hair; if no such hair exists, output an empty transparent canvas.`;
 
 /** What each layer is. Written for any character: no hair style or outfit is assumed. */
 export const LAYERS = {
-  arm_l: 'only the arm on the LEFT side of the image, complete as one piece: the whole sleeve from the shoulder to the cuff and the hand. Nothing else.',
-  arm_r: 'only the arm on the RIGHT side of the image, complete as one piece: the whole sleeve from the shoulder to the cuff and the hand. Nothing else.',
+  arm_l: 'only the arm on the LEFT side of the image, complete as one piece: the whole arm including any shoulder pauldron, armour, mechanical joints, gauntlet, glove, sleeve and hand belonging to that arm. Preserve the exact original silhouette, angle and position; complete hidden arm areas only. No hair, tail, torso, opposite arm or separate floating equipment.',
+  arm_r: 'only the arm on the RIGHT side of the image, complete as one piece: the whole arm including any shoulder pauldron, armour, mechanical joints, gauntlet, glove, sleeve and hand belonging to that arm. Preserve the exact original silhouette, angle and position; complete hidden arm areas only. No hair, tail, torso, opposite arm or separate floating equipment.',
   back_hair:
-    'the back hair only: all of the hair mass behind the head and body, including any twin tails or long strands falling behind, WITHOUT the front bangs; where the face and neck were, draw the hair mass as a solid shape. No face, no skin, no clothes.',
+    'the back hair only: all of the hair mass behind the head and body, including any twin tails or long strands falling behind, WITHOUT the front bangs; where the face and neck were, draw the hair mass as a solid shape. No face, no skin, no clothes, no arms, no shoulder armour, no gauntlets, no boots or mechanical appendages. Preserve the original location and shape of real hair only.',
+  body_inner: 'Only the neck and inner upper-body clothing (the shirt, blouse or inner top), including its original collar, buttons and seams. Keep the original silhouette and exact pose. Complete the shirt underneath the open jacket or cardigan, ending at the original skirt or trousers waistband. Include the neck and any exposed collarbone skin already visible in the original illustration. NO outer jacket, cardigan, vest, coat, sleeves, arms, hair, head, necklace, skirt, trousers, legs or shoes. Do not invent an inner garment if absent.',
+  jacket_torso: 'Only the sleeveless torso portion of the OUTER jacket, cardigan, waistcoat or coat already visible on the character. Preserve its original left and right front panels, opening, buttons, pockets, lapels and full original hem, especially the sections hanging OVER the skirt waistband. Complete hidden edges without changing their position. The opening must remain transparent, not filled with the blouse or skin. No shirt, inner top, skin, neck, arms, sleeves, skirt, legs, jewellery, hair or head. If there is no separate outer garment, output a completely transparent canvas.',
   body: 'the body and clothes below the head only, WITHOUT the arms and sleeves: collar, upper body, any bow or tie, belt, skirt or trousers, neck, legs, stockings and shoes. No head, no hair, no hat, no arms or sleeves; paint naturally and completely what the sleeves and hair covered.',
   tail: 'only the animal tail (for example a fox or cat tail) hanging behind the body, complete from its root to its tip, with its fur and colours. Complete the root and the part the body, skirt or hair covered. No body, no hair, no clothes, no legs.',
   skirt: 'only the skirt or the lower part of the dress that hangs from the waist, with all its layers, frills, hem and any cloth trails; complete the part that the legs, hands and body covered. No legs, no socks, no shoes, no upper body, no bow or hanging charm at the waist.',
   leg_l: 'only the leg on the LEFT side of the image, from the top of the thigh to the foot: skin, sock or stocking and the shoe, complete as one piece; paint the upper thigh that the skirt covered. No skirt, no other leg, no body.',
   leg_r: 'only the leg on the RIGHT side of the image, from the top of the thigh to the foot: skin, sock or stocking and the shoe, complete as one piece; paint the upper thigh that the skirt covered. No skirt, no other leg, no body.',
-  headwear: 'only the headwear: the hat, cap, headband, hair frill, mask or headdress worn on top of the head, with any bow or badge attached to it; complete the part hidden behind the hair. No hair, no face, no hanging charms.',
-  hair_ornament: 'only the ornaments that hang from the hair and ears: hair clips with their dangling charms, ribbons and tails, bells, tassels and earrings. Complete each one as a whole object. No hair, no hat, no face, no clothes.',
+  headwear: 'only the headwear: the hat, cap, headband, hair frill, mask or headdress worn on top of the head, with any bow or badge attached to it; complete the part hidden behind the hair. No hair, no face, no hanging charms. Do not include separate hair clips, earrings or jewellery; if there is no actual hat, headband, frill or headdress, output an empty transparent canvas.',
+  hair_ornament: 'only the separate hair and ear accessories: hair clips (including small fixed clips without dangling charms) with their dangling charms, ribbons and tails, bells, tassels and earrings. Complete each one as a whole object. No hair, no hat, no face, no clothes. Do not invent absent items; output a transparent canvas if none exist.',
   chest_bow: 'only the bow, tie, brooch or necklace at the neck and collar. Complete the part hidden behind it. No clothes, no skin, no hair.',
   waist_ornament: 'only the things that hang at the waist and hips: bows, tags, tassels, pouches, bags, recorders, charms and their cords. Complete each one as a whole object. No clothes, no skin, no arms.',
   ahoge: 'only the single stray hair strand (ahoge antenna) sticking up from the top of the head, complete from root to tip. Nothing else.',
@@ -186,6 +188,8 @@ export const HAIR_LAYER_IDS: LayerId[] = HAIR_BLOCKS.map((b) => b.id);
  * what it has (`ahoge`, `cat_ear_l/r`, `tail`) and leaves out what it lacks. The body and the front hair are then redrawn WITHOUT
  * whatever was cut out, or the cut-out part would sit twice (once in its own layer, once in the body) and ghost when it moves.
  */
+/** Optional, paired outfit refinement: the ordinary body is retained as a fallback. */
+export const OUTFIT_LAYERS = ['body_inner', 'jacket_torso'] as const;
 export const ULTRA_DEFAULT: LayerId[] = ['skirt', 'leg_l', 'leg_r', 'headwear', 'hair_ornament', 'chest_bow', 'waist_ornament'];
 const EXCLUDES: Partial<Record<LayerId, string>> = {
   ahoge: 'the stray ahoge hair strand',
@@ -447,7 +451,7 @@ export const layerIdOfPrompt = (prompt: string): string | null => {
 
 /** The smallest tier that holds every one of these layers (a layer of the fine tier only needs the fine tier). */
 export const tierForLayers = (ids: string[]): Tier['id'] => {
-  if (ids.some((id) => (ULTRA_DEFAULT as string[]).includes(id))) return 'ultra';
+  if (ids.some((id) => (ULTRA_DEFAULT as string[]).includes(id) || (OUTFIT_LAYERS as readonly string[]).includes(id))) return 'ultra';
   if (ids.some((id) => (HAIR_LAYER_IDS as string[]).includes(id) && id !== 'back_hair' && id !== 'front_hair')) return 'fine';
   const std = new Set(TIERS.find((t) => t.id === 'standard')!.closeups as readonly string[]);
   return ids.some((id) => id in CLOSEUPS && !std.has(id)) ? 'fine' : ids.some((id) => id in CLOSEUPS) ? 'standard' : 'standard';

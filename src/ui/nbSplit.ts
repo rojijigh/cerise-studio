@@ -15,6 +15,7 @@ import {
   FACE_COVER_LIMIT,
   LAYER_PREFIX,
   LAYERS,
+  OUTFIT_LAYERS,
   nearestRatio,
   opaqueShare,
   layerResolution,
@@ -27,7 +28,8 @@ import {
   unionRect,
 } from '../lib/splitPlan.ts';
 import { blobToRaw, rawToCanvas } from './imageio.ts';
-import { type Model, splitLocal } from './model.ts';
+import { inspectLayerImage, REQUIRED_LAYERS, safeDetail, splitStage } from '../lib/splitDiagnostics.ts';
+import { type Model, rebuildFromLayout, splitLocal } from './model.ts';
 import type { Layout, RawImage } from '../core/types.ts';
 
 const MAX_REFERENCE_BYTES = 3.8 * 1024 * 1024;
@@ -36,23 +38,37 @@ const toBlob = (c: HTMLCanvasElement, type: string, quality?: number): Promise<B
   new Promise((ok, bad) => c.toBlob((b) => (b ? ok(b) : bad(new Error('encode failed'))), type, quality));
 
 /** The picture on a white canvas of exactly a ratio the model takes, small enough to upload. */
-export async function prepareReference(source: Blob): Promise<{ blob: Blob; height: number; ratio: ReturnType<typeof nearestRatio>; width: number }> {
+export async function prepareReference(source: Blob): Promise<{ blob: Blob; height: number; ratio: ReturnType<typeof nearestRatio>; width: number; localRaw: RawImage; transform: { scale: number; x: number; y: number } }> {
   const bmp = await createImageBitmap(source);
   const ratio = nearestRatio(bmp.width, bmp.height);
   const { canvasH, canvasW, scale } = paddedSize(bmp.width, bmp.height, ratio);
   const c = document.createElement('canvas');
   c.width = canvasW;
   c.height = canvasH;
-  const g = c.getContext('2d')!;
-  g.fillStyle = '#fff';
-  g.fillRect(0, 0, canvasW, canvasH);
+  const g = c.getContext('2d', { willReadFrequently: true })!;
   const w = bmp.width * scale;
   const h = bmp.height * scale;
-  g.drawImage(bmp, (canvasW - w) / 2, (canvasH - h) / 2, w, h);
+  const x = (canvasW-w)/2, y = (canvasH-h)/2;
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(bmp, x, y, w, h);
   bmp.close();
+  // Distinguish original transparency from transparent padding. Never let the
+  // padding make an opaque source look like a transparent rectangular sprite.
+  const original = g.getImageData(Math.ceil(x), Math.ceil(y), Math.max(1, Math.floor(w)-1), Math.max(1, Math.floor(h)-1));
+  let translucent = 0;
+  for (let i=3;i<original.data.length;i+=4) if (original.data[i]<250) translucent++;
+  const hasAlpha = translucent > original.width*original.height*.02;
+  const localAlpha = hasAlpha ? g.getImageData(0,0,canvasW,canvasH) : null;
+  // Google's reference is still white-backed. The local detector sees the
+  // original alpha (or the lossless white-backed pixels for opaque sources).
+  g.globalCompositeOperation = 'destination-over';
+  g.fillStyle = '#fff';
+  g.fillRect(0,0,canvasW,canvasH);
+  g.globalCompositeOperation = 'source-over';
+  const localRaw = {width:canvasW,height:canvasH,data:(localAlpha ?? g.getImageData(0,0,canvasW,canvasH)).data};
   let blob = await toBlob(c, 'image/png');
   if (blob.size > MAX_REFERENCE_BYTES) blob = await toBlob(c, 'image/jpeg', 0.92);
-  return { blob, height: canvasH, ratio, width: canvasW };
+  return { blob, height: canvasH, ratio, width: canvasW, localRaw, transform: {scale,x,y} };
 }
 
 /** A close-up of `rect` on a white canvas of `ratio`, enlarged to fit, ready to upload as a reference picture. */
@@ -88,32 +104,39 @@ const CROP_RATIO: Record<CropId, Ratio> = { eyes: '16:9', face: '3:4' };
 
 /** Everything that can fail without costing anything: decode the picture, find the face, cut the close-ups. */
 export async function prepareSplit(source: Blob, layout?: Partial<Layout>): Promise<SplitCtx> {
-  const ref = await prepareReference(source);
-  const raw = await blobToRaw(ref.blob, 2048);
-  const local = splitLocal('source', raw);
+  const { localRaw: raw, transform, ...ref } = await splitStage('Import / reference preparation', () => prepareReference(source));
+  let local = await splitStage('Local detection / masks', async () => splitLocal('source', raw));
   // a layout given in pixels of the source picture replaces the one found in it (local detection is unreliable on pale hair).
-  // The source is assumed to have a supported ratio already, so the reference canvas is just the source scaled.
+  // Layout hints are in original-image coordinates, including the padding translation.
   if (layout) {
-    const src = await createImageBitmap(source);
-    const k = raw.width / src.width;
-    src.close();
-    const box = (r: Rect): Rect => ({ h: r.h * k, w: r.w * k, x: r.x * k, y: r.y * k });
-    const l = local.layout;
+    const k = transform.scale;
+    const box = (r: Rect): Rect => ({ h: r.h * k, w: r.w * k, x: r.x * k + transform.x, y: r.y * k + transform.y });
+    const l = structuredClone(local.layout);
     if (layout.face) l.face = box(layout.face);
     if (layout.eyeL) l.eyeL = box(layout.eyeL);
     if (layout.eyeR) l.eyeR = box(layout.eyeR);
     if (layout.mouth) l.mouth = box(layout.mouth);
-    l.axisX = layout.axisX !== undefined ? layout.axisX * k : l.face.x + l.face.w / 2;
-    l.neckY = layout.neckY !== undefined ? layout.neckY * k : l.face.y + l.face.h;
+    l.axisX = layout.axisX !== undefined ? layout.axisX * k + transform.x : l.face.x + l.face.w / 2;
+    l.neckY = layout.neckY !== undefined ? layout.neckY * k + transform.y : l.face.y + l.face.h;
+    local = rebuildFromLayout(local, l);
   }
-  const lay = local.layout;
+  return { crops: await splitStage('Face / eye crop preparation', () => makeCloseups(raw, local.layout)), local, raw, ref, uploads: new Map() };
+}
+
+/** Rebuild both local segmentation and the actual references sent to Google. Coordinates are on the padded reference. */
+export async function recalibrateSplit(ctx: SplitCtx, layout: Layout): Promise<SplitCtx> {
+  const local = rebuildFromLayout(ctx.local, layout);
+  return { ...ctx, local, crops: await makeCloseups(ctx.raw, local.layout), uploads: new Map() };
+}
+
+async function makeCloseups(raw: RawImage, lay: Layout): Promise<SplitCtx['crops']> {
   const rects = {
     eyes: expandRect(unionRect(lay.eyeL, lay.eyeR), 0.25, 1.2, raw.width, raw.height),
     face: expandRect(lay.face, 0.3, 0.3, raw.width, raw.height),
   };
   const crops = new Map<CropId, { blob: Blob; geom: CloseupGeom }>();
   for (const id of ['face', 'eyes'] as CropId[]) crops.set(id, await cropCloseup(raw, rects[id], CROP_RATIO[id]));
-  return { crops, local, raw, ref, uploads: new Map() };
+  return crops;
 }
 
 /** What a layer is, in words: the part of its prompt a person can edit. */
@@ -135,11 +158,19 @@ const referenceUrl = (ctx: SplitCtx, which: 'full' | CropId): Promise<string> =>
 export async function drawLayer(ctx: SplitCtx, id: SplitLayerId, prompt: string, signal: AbortSignal, onStatus?: (s: string) => void): Promise<File> {
   const full = id in LAYERS || isCustomLayer(id);
   const crop = full ? null : CLOSEUPS[id as CloseupId].crop;
-  const reference = await referenceUrl(ctx, crop ?? 'full');
+  const reference = await splitStage('Reference preparation', () => referenceUrl(ctx, crop ?? 'full'));
   ctx.topic ??= createImageTopic();
-  const topicId = await ctx.topic;
-  const img = await generateImage({ aspectRatio: crop ? CROP_RATIO[crop] : ctx.ref.ratio, imageUrls: [reference], prompt: LAYER_PREFIX + prompt, resolution: layerResolution(id), topicId }, { onStatus, signal });
-  return new File([await fetchGeneratedBlob(img.url)], `${id}.png`, { type: 'image/png' });
+  const topicId = await splitStage('Image session', () => ctx.topic!);
+  const img = await splitStage('Google generation', () => generateImage({ aspectRatio: crop ? CROP_RATIO[crop] : ctx.ref.ratio, imageUrls: [reference], prompt: LAYER_PREFIX + prompt, resolution: layerResolution(id), topicId }, { onStatus, signal }));
+  const blob = await splitStage('Image retrieval (request may be billed)', () => fetchGeneratedBlob(img.url));
+  const geometry = crop ? ctx.crops.get(crop)!.geom : null;
+  const ratio = geometry ? geometry.canvasW / geometry.canvasH : ctx.ref.width / ctx.ref.height;
+  await splitStage('Output validation (request may be billed)', async () => {
+    const raw = await blobToRaw(blob, 512);
+    const check = inspectLayerImage(id, raw, ratio);
+    if (check.issue) throw new Error(check.issue);
+  });
+  return new File([blob], `${id}.png`, { type: 'image/png' });
 }
 
 export interface DoneLayer { file: File; version: number }
@@ -172,12 +203,12 @@ const SUPERSEDES: Record<string, string[]> = {
  * Builds the layer set from whatever has been drawn so far: drawn layers where there are some, the local split's pieces where there
  * are not yet. So the picture is always a complete (if rougher) model, and gets better as each layer arrives.
  */
-export async function assembleSplit(ctx: SplitCtx, name: string, ids: SplitLayerId[], done: Map<SplitLayerId, DoneLayer>, cache: PlacedCache): Promise<Assembled> {
+export async function assembleSplit(ctx: SplitCtx, name: string, ids: SplitLayerId[], done: Map<SplitLayerId, DoneLayer>, cache: PlacedCache, accessoryAnchors: Record<string, { x: number; y: number }> = {}): Promise<Assembled> {
   const { local, raw } = ctx;
   // the model canvas is the size the model returned for a full-picture layer (the reference canvas until there is one)
   let aiW = ctx.ref.width;
   let aiH = ctx.ref.height;
-  const firstFull = ids.find((id) => (id in LAYERS || isCustomLayer(id)) && done.has(id));
+  const firstFull = ids.find((id) => (id in LAYERS || isCustomLayer(id)) && layerResolution(id) === '2K' && done.has(id));
   if (firstFull) {
     const bmp = await createImageBitmap(done.get(firstFull)!.file);
     aiW = bmp.width;
@@ -214,7 +245,7 @@ export async function assembleSplit(ctx: SplitCtx, name: string, ids: SplitLayer
 
   const placeLayer = async (id: SplitLayerId): Promise<Placed> => {
     const entry = done.get(id)!;
-    const key = `${id}:${fileKey(entry.file)}:${aiW}`;
+    const key = `${id}:${fileKey(entry.file)}:${aiW}x${aiH}`;
     const hit = cache.get(key);
     if (hit) return hit;
     const bmp = await createImageBitmap(entry.file);
@@ -222,7 +253,8 @@ export async function assembleSplit(ctx: SplitCtx, name: string, ids: SplitLayer
     let warn: string | undefined;
     const refineCtx = { face: faceRect, source: getScaledSource() };
     if (id in LAYERS || isCustomLayer(id)) {
-      const t = trimLayer(bmp);
+      // All full-reference outputs share a coordinate system, even when Google returns different resolutions.
+      const t = trimLayer(bmp, aiW, aiH);
       if (t) {
         const refined = refinePlacedLayer(id, canvasToRaw(t.canvas), t.x, t.y, refineCtx);
         if (refined) {
@@ -253,25 +285,44 @@ export async function assembleSplit(ctx: SplitCtx, name: string, ids: SplitLayer
       }
     }
     bmp.close();
+    if (!parts.length) warn = REQUIRED_LAYERS.has(id) ? 'No usable pixels remained after trimming / alignment. Local fallback retained where available.' : 'No usable pixels remained; this optional feature may be absent.';
     const out = { parts, ...(warn ? { warn } : {}) };
     cache.set(key, out);
     return out;
   };
 
   const has = (id: string) => done.has(id);
-  const eyeSplitComplete = EYE_SPLIT_BASE.every(has);
   const parts: PlacedLayer[] = [];
   const warnings: Record<string, string> = {};
   for (const id of ids) {
     if (!done.has(id)) continue;
-    // an eye drawn in pieces is only shown once its base pieces are all there, else it would sit half-drawn over the local eye
-    if (/^eye_(sclera|iris|highlight|lashes)$/.test(id) && !eyeSplitComplete) continue;
-    const placed = await placeLayer(id);
-    parts.push(...placed.parts);
+    let placed: Placed;
+    try { placed = await placeLayer(id); }
+    catch (e) { warnings[id] = 'Layer decode / placement failed: ' + safeDetail(e); continue; }
+    parts.push(...placed.parts.map(p => {
+      const a = accessoryAnchors[p.id];
+      if (!a) return p;
+      return { ...p, x: Math.round(Math.max(0, Math.min(aiW - p.w, a.x * aiW - p.w / 2))), y: Math.round(Math.max(0, Math.min(aiH - p.h, a.y * aiH - p.h / 2))) };
+    }));
     if (placed.warn) warnings[id] = placed.warn;
   }
 
-  const drawnIds = new Set(ids.filter((id) => has(id) && !(/^eye_(sclera|iris|highlight|lashes)$/.test(id) && !eyeSplitComplete)));
+  const eyeSplitComplete = EYE_SPLIT_BASE.every(id => ['l','r'].every(side => parts.some(p => p.id === 'eye_'+side+'_'+id.slice(4))));
+  if (!eyeSplitComplete) {
+    for (let i=parts.length-1;i>=0;i--) if (/^eye_[lr]_(sclera|iris|highlight|lashes)$/.test(parts[i].id)) parts.splice(i,1);
+    for (const id of EYE_SPLIT_BASE) if (has(id) && !warnings[id]) warnings[id] = 'Waiting for all six usable left/right eye base pieces; local eye retained.';
+  }
+  // Do not replace the intact torso until BOTH new garments contain actual pixels.
+  // Partial or empty generations leave the existing body visible.
+  const outfitParts = new Set<string>(OUTFIT_LAYERS);
+  const outfitComplete = OUTFIT_LAYERS.every(id => parts.some(p => p.id === id));
+  if (outfitComplete) {
+    for (let i = parts.length - 1; i >= 0; i--) if (parts[i].id === 'body') parts.splice(i, 1);
+  } else {
+    for (let i = parts.length - 1; i >= 0; i--) if (outfitParts.has(parts[i].id)) parts.splice(i, 1);
+  }
+  const drawnIds = new Set(ids.filter(id => parts.some(p=>p.id===id) || (eyeSplitComplete && EYE_SPLIT_BASE.includes(id))));
+  if (outfitComplete) drawnIds.add('body');
   const replaced = new Set<string>();
   for (const id of drawnIds) for (const r of SUPERSEDES[id] ?? []) replaced.add(r);
   if (drawnIds.has('eye_l')) replaced.add('eye_l');
@@ -357,6 +408,8 @@ const BASE_META: Record<string, Meta> = {
   arm_r: { group: 'body', name: 'Right Arm', nameZh: '右臂', z: 4.5 },
   back_hair: { group: 'hair', name: 'Back Hair', nameZh: '后发', z: 1 },
   body: { group: 'body', name: 'Body & Legs', nameZh: '身体与双腿', z: 3 },
+  body_inner: { group: 'body', name: 'Inner top / blouse', nameZh: '内搭上衣', z: 3 },
+  jacket_torso: { group: 'body', name: 'Outer jacket / cardigan', nameZh: '外套衣身', z: 4.6 },
   eye_l: { group: 'face', name: 'Left Eye', nameZh: '左眼', z: 9 },
   eye_r: { group: 'face', name: 'Right Eye', nameZh: '右眼', z: 9 },
   blush: { group: 'face', name: 'Blush', nameZh: '腮红', z: 7.5 },
@@ -426,11 +479,13 @@ const shoulder = (p: PlacedLayer): [number, number] => {
 };
 
 /** Drops the model's faint stray pixels, then crops the layer to what is really drawn. Null when nothing is left. */
-function trimLayer(bmp: ImageBitmap): Omit<PlacedLayer, 'id'> | null {
+function trimLayer(bmp: ImageBitmap, width = bmp.width, height = bmp.height): Omit<PlacedLayer, 'id'> | null {
   const c = document.createElement('canvas');
-  c.width = bmp.width;
-  c.height = bmp.height;
-  c.getContext('2d', { willReadFrequently: true })!.drawImage(bmp, 0, 0);
+  c.width = width;
+  c.height = height;
+  const g = c.getContext('2d', { willReadFrequently: true })!;
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(bmp, 0, 0, width, height);
   return trimCanvas(c);
 }
 

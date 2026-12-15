@@ -73,25 +73,7 @@ export function isSkin(r: number, g: number, b: number): boolean {
   return false;
 }
 
-function hsv(r: number, g: number, b: number): [number, number, number] {
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
-  const d = max - min;
-  let h = 0;
-  if (d > 0) {
-    if (max === r) h = ((g - b) / d) % 6;
-    else if (max === g) h = (b - r) / d + 2;
-    else h = (r - g) / d + 4;
-    h *= 60;
-    if (h < 0) h += 360;
-  }
-  return [h, max === 0 ? 0 : d / max, max / 255];
-}
 
-function isVividPink(r: number, g: number, b: number): boolean {
-  const [h, s, v] = hsv(r, g, b);
-  return s > 0.5 && v > 0.55 && (h > 300 || h < 10);
-}
 
 // ---------------------------------------------------------------------------
 // foreground
@@ -249,7 +231,7 @@ export function fallbackFeatureBoxes(face: Box, axisX: number): Pick<Layout, 'ey
  * Detect face, eyes, mouth and the neck line from a single illustration.
  * Works on a <=512px analysis copy and maps the result back to full resolution.
  */
-export function detectLayout(src: RawImage, fgFull?: Uint8Array): Layout | null {
+function detectSkinLayout(src: RawImage, fgFull?: Uint8Array): Layout | null {
   const fullFg = fgFull ?? extractForeground(src);
   const boundsFull = bboxOfMask(fullFg, src.width, src.height);
   if (!boundsFull) return null;
@@ -419,7 +401,7 @@ export function detectLayout(src: RawImage, fgFull?: Uint8Array): Layout | null 
     return !strand && b.y > face.y + 1 && c.area >= Math.max(6, face.w * face.h * 0.0015);
   });
   const rel = (c: Comp) => (c.cy - face.y) / face.h;
-  const eyeCands = blobs.filter((c) => rel(c) > 0.3 && rel(c) < 0.75);
+  const eyeCands = blobs.filter((c) => rel(c) > 0.3 && rel(c) < 0.75 && c.box.h < face.h * .55 && c.box.w < face.w * .58);
   const pick = (left: boolean) =>
     eyeCands
       .filter((c) => (left ? c.cx < axisX - face.w * 0.08 : c.cx > axisX + face.w * 0.08))
@@ -451,6 +433,95 @@ export function detectLayout(src: RawImage, fgFull?: Uint8Array): Layout | null 
     neckY: (face.y + face.h) / scale,
   };
   return sanitizeLayout(layout, src.width, src.height);
+}
+
+/**
+ * For upright, full-body illustrations, look for two similarly sized dark eye features
+ * surrounded by lighter pixels. This is independent of the fixed skin-colour classifier:
+ * peach/blond hair and exposed shoulders may all be joined in its skin component.
+ * Only a strong, upper-head pair is allowed to replace an inconsistent legacy layout.
+ */
+function eyeAnchoredLayout(src: RawImage, legacy: Layout): Layout {
+  if (legacy.bounds.h < 1.35 * legacy.bounds.w) return legacy;
+  const { image: a, scale } = downscale(src, 1024);
+  const { width: w, height: h, data } = a;
+  const fg = extractForeground(a);
+  const bounds = bboxOfMask(fg, w, h);
+  if (!bounds) return legacy;
+  const bh = bounds.h, bw = bounds.w, midX = bounds.x + bw / 2;
+  const top = Math.max(0, Math.floor(bounds.y + bh * .025));
+  const bottom = Math.min(h, Math.ceil(bounds.y + bh * .23));
+  const lum = new Float32Array(w * h);
+  for (let i = 0; i < lum.length; i++) lum[i] = data[i*4]*.299 + data[i*4+1]*.587 + data[i*4+2]*.114;
+  const region = { x: 0, y: top, w, h: Math.max(0, bottom - top) };
+  type Candidate = { box: Box; cx: number; cy: number; bright: number; fill: number };
+  let best: { l: Candidate; r: Candidate; score: number } | undefined;
+  for (const threshold of [45, 65, 85, 105, 125]) {
+    const dark = new Uint8Array(w*h);
+    for (let y = top; y < bottom; y++) for (let x = 0; x < w; x++) {
+      const i = y*w+x;
+      if (fg[i] && lum[i] < threshold) dark[i] = 1;
+    }
+    const candidates: Candidate[] = [];
+    for (const c of components(dark, w, h, 1, region)) {
+      const b = c.box, cx = b.x+b.w/2, cy = b.y+b.h/2;
+      if (b.w < bh*.008 || b.w > bh*.13 || b.h < Math.max(2,bh*.004) || b.h > bh*.09 ||
+          b.w/b.h < .55 || b.w/b.h > 7 || Math.abs(cx-midX) > bw*.34) continue;
+      const fill = c.area/(b.w*b.h);
+      if (fill < .14) continue;
+      const p = Math.max(2, Math.round(b.w*.45));
+      let bright = 0, count = 0;
+      for (let y=Math.max(0,b.y-p); y<Math.min(h,b.y+b.h+p); y++) for (let x=Math.max(0,b.x-p); x<Math.min(w,b.x+b.w+p); x++) {
+        const i=y*w+x;
+        if (!fg[i]) continue;
+        count++;
+        if (lum[i]>170) bright++;
+      }
+      const share = bright/Math.max(1,count);
+      if (share >= .18) candidates.push({box:b,cx,cy,bright:share,fill});
+    }
+    // Bound pair comparisons for illustrations with noisy accessories.
+    candidates.sort((a,b)=>b.box.w*b.box.h-a.box.w*a.box.h);
+    const limited = candidates.slice(0,80);
+    for (const l of limited) for (const r of limited) {
+      const d = r.cx-l.cx, dy = Math.abs(r.cy-l.cy), centre=(l.cx+r.cx)/2;
+      const wr=Math.min(l.box.w,r.box.w)/Math.max(l.box.w,r.box.w);
+      const hr=Math.min(l.box.h,r.box.h)/Math.max(l.box.h,r.box.h);
+      const size=(l.box.w+r.box.w)/(2*d);
+      if (d < bh*.035 || d > bh*.17 || dy > Math.max(3,.16*d) || Math.abs(centre-midX)>bw*.12 ||
+          wr<.48 || hr<.35 || size<.21 || size>.82 || Math.max(l.box.h,r.box.h)>.72*d ||
+          l.box.x+l.box.w>r.box.x) continue;
+      const ey=(l.cy+r.cy)/2;
+      const score=(1-dy/(.16*d+3))*.9+wr*.6+hr*.4+Math.min(l.bright,r.bright)*.7-
+        Math.abs(centre-midX)/bw*3-(ey-bounds.y)/bh*1.4;
+      if (score>=1.65 && (!best || score>best.score)) best={l,r,score};
+    }
+  }
+  if (!best) return legacy;
+  const {l,r}=best, d=r.cx-l.cx, axis=(l.cx+r.cx)/2, ey=(l.cy+r.cy)/2;
+  const oldFace=scaleBox(legacy.face,scale), oldL=scaleBox(legacy.eyeL,scale), oldR=scaleBox(legacy.eyeR,scale);
+  const oldEyeY=(oldL.y+oldL.h/2+oldR.y+oldR.h/2)/2;
+  // Do not replace a good layout just because the second heuristic found another pair.
+  const bad = oldFace.h>2.15*d || oldFace.w>2.85*d || oldFace.y+oldFace.h>ey+1.35*d ||
+    Math.abs(oldEyeY-ey)>.48*d || Math.max(oldL.h,oldR.h)>.85*d || Math.max(oldL.w,oldR.w)>d;
+  if (!bad) return legacy;
+  // Infer conservative cheek/chin proportions from inter-eye distance, not body skin.
+  // The calibration UI still lets users correct these estimates before paid generation.
+  const face=clampBox({x:axis-d,y:ey-.64*d,w:2*d,h:1.55*d},w,h);
+  const ew=Math.max(.52*d,l.box.w*1.16,r.box.w*1.16);
+  const eh=Math.max(.43*d,l.box.h*1.3,r.box.h*1.3);
+  const eyeBox=(c:Candidate):Box=>({x:c.cx-ew/2,y:c.cy-eh*.38,w:ew,h:eh});
+  const mouth={x:axis-.23*d,y:ey+.44*d,w:.46*d,h:.24*d};
+  return sanitizeLayout({
+    ...legacy, axisX:axis/scale, face:scaleBox(face,1/scale),
+    eyeL:scaleBox(eyeBox(l),1/scale), eyeR:scaleBox(eyeBox(r),1/scale),
+    mouth:scaleBox(mouth,1/scale), neckY:(face.y+face.h)/scale,
+  },src.width,src.height);
+}
+
+export function detectLayout(src: RawImage, fgFull?: Uint8Array): Layout | null {
+  const legacy = detectSkinLayout(src, fgFull);
+  return legacy ? eyeAnchoredLayout(src, legacy) : null;
 }
 
 function fallbackLayout(bounds: Box): Layout {
@@ -509,32 +580,30 @@ export function buildParts(img: RawImage, layoutIn: Layout): SplitResult {
     return [data[o], data[o + 1], data[o + 2]];
   };
 
-  // hair colour: non-skin pixels at the top of the head
-  let hr = 0;
-  let hg = 0;
-  let hb = 0;
+  // Learn a small palette from the crown, not an assumed universal hair colour.
+  // In particular, black linework and pink clothing must not automatically be
+  // allowed to flood into twintails. Without reliable samples, keep pixels on the body.
+  const bins = new Map<number, { n: number; r: number; g: number; b: number }>();
   let hn = 0;
-  for (let y = layout.bounds.y; y < Math.min(H, face.y + fh * 0.2); y++) {
-    for (let x = Math.max(0, face.x - fw * 0.4); x < Math.min(W, face.x + fw * 1.4); x++) {
-      const i = y * W + x;
-      if (!fg[i]) continue;
+  for (let y = Math.max(0, Math.floor(layout.bounds.y)); y < Math.min(H, Math.ceil(face.y + fh * 0.12)); y++) {
+    for (let x = Math.max(0, Math.floor(face.x - fw * 0.25)); x < Math.min(W, Math.ceil(face.x + fw * 1.25)); x++) {
+      if (!fg[y * W + x]) continue;
       const [r, g, b] = px(x, y);
       if (isSkin(r, g, b)) continue;
-      hr += r;
-      hg += g;
-      hb += b;
+      const key = (r >> 5) * 64 + (g >> 5) * 8 + (b >> 5);
+      const v = bins.get(key) ?? { n: 0, r: 0, g: 0, b: 0 };
+      v.n++; v.r += r; v.g += g; v.b += b;
+      bins.set(key, v);
       hn++;
     }
   }
-  const hair = hn > 20 ? [hr / hn, hg / hn, hb / hn] : null;
+  const palette = hn < 20 ? [] : [...bins.values()]
+    .filter(v => v.n >= Math.max(12, hn * 0.045))
+    .sort((a, b) => b.n - a.n).slice(0, 8)
+    .map(v => [v.r / v.n, v.g / v.n, v.b / v.n]);
   const hairlike = (r: number, g: number, b: number) => {
     if (isSkin(r, g, b)) return false;
-    if (isVividPink(r, g, b)) return true;
-    if (!hair) return true;
-    const dr = r - hair[0];
-    const dg = g - hair[1];
-    const db = b - hair[2];
-    return Math.sqrt(dr * dr + dg * dg + db * db) < 40 || (r + g + b) / 3 < 55;
+    return palette.some(c => (r-c[0])**2 + (g-c[1])**2 + (b-c[2])**2 < 30**2);
   };
 
   // per-column fringe line inside the face box: first run of >=4 skin pixels from the top

@@ -51,6 +51,33 @@ describe('layout detection', () => {
     expect(layout.mouth.y).toBeGreaterThan(layout.eyeL.y + layout.eyeL.h);
     expect(Math.abs(layout.mouth.x + layout.mouth.w / 2 - SYN.mouth.cx)).toBeLessThan(10);
   });
+
+  it('uses an upper-head eye pair when peach hair and exposed shoulders merge into the skin mask', () => {
+    const width=300, height=700;
+    const data=new Uint8ClampedArray(width*height*4);
+    const paint=(shape:(x:number,y:number)=>boolean, rgb:[number,number,number])=>{
+      for(let y=0;y<height;y++) for(let x=0;x<width;x++) if(shape(x,y)){
+        const i=(y*width+x)*4; data.set([...rgb,255],i);
+      }
+    };
+    const rect=(x0:number,y0:number,x1:number,y1:number)=>(x:number,y:number)=>x>=x0&&x<x1&&y>=y0&&y<y1;
+    const ell=(cx:number,cy:number,rx:number,ry:number)=>(x:number,y:number)=>((x-cx)/rx)**2+((y-cy)/ry)**2<=1;
+    paint(rect(85,18,215,215),[242,172,145]); // skin-like peach hair
+    paint(rect(65,150,235,275),[248,211,193]); // connected shoulders
+    paint(rect(80,270,220,690),[55,62,92]);
+    paint(ell(150,91,48,55),[254,223,205]);
+    for(const x of [126,174]){
+      paint(ell(x,90,15,9),[255,255,255]);
+      paint(ell(x,90,12,8),[40,25,30]);
+    }
+    paint(ell(150,119,9,3),[145,68,66]);
+    const layout=detectLayout({width,height,data})!;
+    expect(layout.face.y+layout.face.h).toBeLessThan(155);
+    expect(Math.abs(layout.eyeL.x+layout.eyeL.w/2-126)).toBeLessThan(8);
+    expect(Math.abs(layout.eyeR.x+layout.eyeR.w/2-174)).toBeLessThan(8);
+    expect(Math.abs(layout.eyeL.y+layout.eyeL.h/2-90)).toBeLessThan(9);
+    expect(layout.mouth.y).toBeGreaterThan(layout.eyeL.y+layout.eyeL.h);
+  });
   it('falls back to proportions when there is no skin', () => {
     const f = fallbackFeatureBoxes({ x: 100, y: 100, w: 100, h: 120 }, 150);
     expect(f.eyeL.x).toBeLessThan(f.eyeR.x);
@@ -99,6 +126,23 @@ describe('part building', () => {
       for (let i = 3; i < p.image.data.length; i += 4) if (p.image.data[i] > 16) opaque++;
       expect(opaque, p.id).toBeGreaterThan(30);
     }
+  });
+  it('does not flood dark armour outlines into light hair merely because they touch', () => {
+    const img = syntheticCharacter();
+    // Recolour crown and tails to a warm hair shade that is not classified as skin.
+    for (let i = 0; i < img.data.length; i += 4) {
+      if (img.data[i] === 35 && img.data[i+1] === 28 && img.data[i+2] === 43) {
+        img.data[i] = 116; img.data[i+1] = 74; img.data[i+2] = 62;
+      }
+    }
+    // A dark arm/armour outline connected to the left hair mass below the neck.
+    for (let y = 270; y < 500; y++) for (let x = 25; x < 42; x++) {
+      img.data.set([20, 20, 23, 255], (y * img.width + x) * 4);
+    }
+    const layout = detectLayout(img)!;
+    const split = buildParts(img, layout);
+    expect(split.owner[350 * img.width + 30]).toBe(PART_IDS.indexOf('body') + 1);
+    expect(split.owner[350 * img.width + 75]).toBe(PART_IDS.indexOf('twintail_l') + 1);
   });
   it('assigns every foreground pixel to exactly one part (exclusive ownership)', () => {
     const fg = extractForeground(img);
