@@ -38,23 +38,37 @@ const toBlob = (c: HTMLCanvasElement, type: string, quality?: number): Promise<B
   new Promise((ok, bad) => c.toBlob((b) => (b ? ok(b) : bad(new Error('encode failed'))), type, quality));
 
 /** The picture on a white canvas of exactly a ratio the model takes, small enough to upload. */
-export async function prepareReference(source: Blob): Promise<{ blob: Blob; height: number; ratio: ReturnType<typeof nearestRatio>; width: number }> {
+export async function prepareReference(source: Blob): Promise<{ blob: Blob; height: number; ratio: ReturnType<typeof nearestRatio>; width: number; localRaw: RawImage; transform: { scale: number; x: number; y: number } }> {
   const bmp = await createImageBitmap(source);
   const ratio = nearestRatio(bmp.width, bmp.height);
   const { canvasH, canvasW, scale } = paddedSize(bmp.width, bmp.height, ratio);
   const c = document.createElement('canvas');
   c.width = canvasW;
   c.height = canvasH;
-  const g = c.getContext('2d')!;
-  g.fillStyle = '#fff';
-  g.fillRect(0, 0, canvasW, canvasH);
+  const g = c.getContext('2d', { willReadFrequently: true })!;
   const w = bmp.width * scale;
   const h = bmp.height * scale;
-  g.drawImage(bmp, (canvasW - w) / 2, (canvasH - h) / 2, w, h);
+  const x = (canvasW-w)/2, y = (canvasH-h)/2;
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(bmp, x, y, w, h);
   bmp.close();
+  // Distinguish original transparency from transparent padding. Never let the
+  // padding make an opaque source look like a transparent rectangular sprite.
+  const original = g.getImageData(Math.ceil(x), Math.ceil(y), Math.max(1, Math.floor(w)-1), Math.max(1, Math.floor(h)-1));
+  let translucent = 0;
+  for (let i=3;i<original.data.length;i+=4) if (original.data[i]<250) translucent++;
+  const hasAlpha = translucent > original.width*original.height*.02;
+  const localAlpha = hasAlpha ? g.getImageData(0,0,canvasW,canvasH) : null;
+  // Google's reference is still white-backed. The local detector sees the
+  // original alpha (or the lossless white-backed pixels for opaque sources).
+  g.globalCompositeOperation = 'destination-over';
+  g.fillStyle = '#fff';
+  g.fillRect(0,0,canvasW,canvasH);
+  g.globalCompositeOperation = 'source-over';
+  const localRaw = {width:canvasW,height:canvasH,data:(localAlpha ?? g.getImageData(0,0,canvasW,canvasH)).data};
   let blob = await toBlob(c, 'image/png');
   if (blob.size > MAX_REFERENCE_BYTES) blob = await toBlob(c, 'image/jpeg', 0.92);
-  return { blob, height: canvasH, ratio, width: canvasW };
+  return { blob, height: canvasH, ratio, width: canvasW, localRaw, transform: {scale,x,y} };
 }
 
 /** A close-up of `rect` on a white canvas of `ratio`, enlarged to fit, ready to upload as a reference picture. */
@@ -90,23 +104,20 @@ const CROP_RATIO: Record<CropId, Ratio> = { eyes: '16:9', face: '3:4' };
 
 /** Everything that can fail without costing anything: decode the picture, find the face, cut the close-ups. */
 export async function prepareSplit(source: Blob, layout?: Partial<Layout>): Promise<SplitCtx> {
-  const ref = await splitStage('Import / reference preparation', () => prepareReference(source));
-  const raw = await splitStage('Reference decoding', () => blobToRaw(ref.blob, 2048));
+  const { localRaw: raw, transform, ...ref } = await splitStage('Import / reference preparation', () => prepareReference(source));
   let local = await splitStage('Local detection / masks', async () => splitLocal('source', raw));
   // a layout given in pixels of the source picture replaces the one found in it (local detection is unreliable on pale hair).
-  // The source is assumed to have a supported ratio already, so the reference canvas is just the source scaled.
+  // Layout hints are in original-image coordinates, including the padding translation.
   if (layout) {
-    const src = await createImageBitmap(source);
-    const k = raw.width / src.width;
-    src.close();
-    const box = (r: Rect): Rect => ({ h: r.h * k, w: r.w * k, x: r.x * k, y: r.y * k });
+    const k = transform.scale;
+    const box = (r: Rect): Rect => ({ h: r.h * k, w: r.w * k, x: r.x * k + transform.x, y: r.y * k + transform.y });
     const l = structuredClone(local.layout);
     if (layout.face) l.face = box(layout.face);
     if (layout.eyeL) l.eyeL = box(layout.eyeL);
     if (layout.eyeR) l.eyeR = box(layout.eyeR);
     if (layout.mouth) l.mouth = box(layout.mouth);
-    l.axisX = layout.axisX !== undefined ? layout.axisX * k : l.face.x + l.face.w / 2;
-    l.neckY = layout.neckY !== undefined ? layout.neckY * k : l.face.y + l.face.h;
+    l.axisX = layout.axisX !== undefined ? layout.axisX * k + transform.x : l.face.x + l.face.w / 2;
+    l.neckY = layout.neckY !== undefined ? layout.neckY * k + transform.y : l.face.y + l.face.h;
     local = rebuildFromLayout(local, l);
   }
   return { crops: await splitStage('Face / eye crop preparation', () => makeCloseups(raw, local.layout)), local, raw, ref, uploads: new Map() };

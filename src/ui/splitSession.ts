@@ -1,5 +1,7 @@
 import type { Layout } from '../core/types.ts';
 import { faceLayoutIssues, safeDetail } from '../lib/splitDiagnostics.ts';
+import { PART_COLORS, PART_IDS, PART_NAMES, ownershipOverlay } from '../core/segmentation.ts';
+import { rawToCanvas } from './imageio.ts';
 import { NotSignedInError } from '../platform/index.ts';
 import { scaleLayoutHint, type SplitLayoutHint } from '../lib/samples.ts';
 import { type DetectedPart, OUTFIT_LAYERS, PACK_EXTRAS, TIERS, type Tier, tierForLayers } from '../lib/splitPlan.ts';
@@ -128,9 +130,32 @@ export class SplitSession {
     return this.ctx ? [...this.ctx.crops].map(([id, crop]) => ({ id, blob: crop.blob })) : [];
   }
 
+  /** Local ownership overlay, downscaled for a phone. This is the detector, not AI output. */
+  detectionPreview(): { url: string; legend: { id:string; name:string; color:string }[]; issues: string[] } | null {
+    const ctx = this.ctx;
+    if (!ctx?.local.owner) return null;
+    const {width,height}=ctx.raw;
+    const k=Math.min(1,650/Math.max(width,height));
+    const canvas=document.createElement('canvas');
+    canvas.width=Math.max(1,Math.round(width*k));
+    canvas.height=Math.max(1,Math.round(height*k));
+    const g=canvas.getContext('2d')!;
+    g.fillStyle='#fff';
+    g.fillRect(0,0,canvas.width,canvas.height);
+    g.drawImage(rawToCanvas(ctx.raw),0,0,canvas.width,canvas.height);
+    g.drawImage(rawToCanvas(ownershipOverlay(ctx.local.owner,width,height)),0,0,canvas.width,canvas.height);
+    return {
+      url:canvas.toDataURL('image/png'),
+      legend:PART_IDS.map(id=>({id,name:PART_NAMES[id],color:'rgb('+PART_COLORS[id].join(',')+')'})),
+      issues:faceLayoutIssues(ctx.local.layout,width,height),
+    };
+  }
+
   diagnosticReport(): string {
     const ctx = this.ctx;
     const layout = ctx?.local.layout;
+    const counts = new Array<number>(PART_IDS.length+1).fill(0);
+    if (ctx?.local.owner) for (const n of ctx.local.owner) if (n<counts.length) counts[n]++;
     return JSON.stringify({
       version: 'cerise-diagnostics-1', time: new Date().toISOString(), tier: this.snap.tierId,
       phase: this.snap.phase, faceConfirmed: !!this.snap.layoutReviewed,
@@ -138,6 +163,7 @@ export class SplitSession {
       layout: layout ?? null,
       faceChecks: ctx && layout ? faceLayoutIssues(layout, ctx.raw.width, ctx.raw.height) : [],
       crops: ctx ? [...ctx.crops].map(([id,crop])=>({id,geometry:crop.geom})) : [],
+      maskOwnership: ctx?.local.owner ? Object.fromEntries(PART_IDS.map((id,i)=>[id,counts[i+1]])) : null,
       localParts: ctx?.local.parts.map(p=>({id:p.id,x:p.x,y:p.y,w:p.image.width,h:p.image.height})) ?? [],
       error: safeDetail(this.snap.error), assemblyError: safeDetail(this.snap.assemblyError ?? ''),
       layers: this.snap.layers.map(l=>({id:l.id,status:l.status,version:l.version,error:safeDetail(l.error),warning:safeDetail(l.warn)})),

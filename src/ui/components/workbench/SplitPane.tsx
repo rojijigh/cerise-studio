@@ -134,18 +134,26 @@ export function SplitPane({ onPick, onClose, session, wb }: { onClose: () => voi
 function DetectionDiagnostics({ session, reviewed }: { session: SplitSession; reviewed: boolean }) {
   const [open, setOpen] = useState(false);
   const [refs, setRefs] = useState<{ id: string; url: string }[]>([]);
+  const [mask, setMask] = useState<ReturnType<SplitSession['detectionPreview']>>(null);
   useEffect(() => {
     if (!open) return;
     const urls = session.referencePreviews().map(p=>({id:p.id,url:URL.createObjectURL(p.blob)}));
     setRefs(urls);
+    try { setMask(session.detectionPreview()); } catch { setMask(null); }
     return () => { urls.forEach(p=>URL.revokeObjectURL(p.url)); };
   }, [session, reviewed, open]);
   return <section style={{display:'grid',gap:8,padding:10,border:'1px solid currentColor',borderRadius:8}}>
     <button type="button" onClick={()=>setOpen(!open)} aria-expanded={open}>Detection & failure diagnostics {open?'−':'+'}</button>
     {open && <>
+      {mask && <>
+        <strong>Local detection mask</strong>
+        <img alt="Colour-coded local segmentation" src={mask.url} style={{width:'100%',maxHeight:440,objectFit:'contain'}}/>
+        <div style={{display:'flex',flexWrap:'wrap',gap:8}}>{mask.legend.map(c=><span key={c.id} style={{fontSize:11,display:'flex',alignItems:'center',gap:4}}><span style={{display:'inline-block',width:12,height:12,background:c.color}}/>{c.name}</span>)}</div>
+        {mask.issues.length ? <div role="status" style={{fontSize:12,color:'#e4a757'}}>{mask.issues.join(' ')}</div> : <small>Face geometry checks passed; visual inspection is still necessary.</small>}
+      </>}
       <small>Actual AI reference crops. If an eye or mouth is missing, correct the face boxes before paying. These checks are geometric, not semantic proof that every mask is correct.</small>
       {refs.map(p=><div key={p.id}><small>{p.id === 'eyes'?'Eye reference':'Face reference'}</small><img alt={p.id+' reference'} src={p.url} style={{display:'block',width:'100%',maxHeight:280,objectFit:'contain',background:'#fff'}}/></div>)}
-      <small>{reviewed?'Face confirmed.':'Unconfirmed automatic layout.'} Reports contain coordinates, statuses and failure reasons, not images, prompts or keys.</small>
+      <small>{reviewed?'Face confirmed.':'Unconfirmed automatic layout.'} Reports include coordinates, statuses and sanitised error messages. Images, prompts and credentials are not deliberately collected.</small>
     </>}
     <button type="button" onClick={()=>downloadBytes(session.diagnosticReport(),'cerise-diagnostics.json','application/json')}>Export diagnostic report · free</button>
   </section>;
