@@ -8,8 +8,8 @@ export type VoicePresetId = 'female' | 'male';
 export interface VoicePreset { credit: string; id: VoicePresetId; model: string; provider: string; voice: string }
 
 export const VOICE_PRESETS: Record<VoicePresetId, VoicePreset> = {
-  female: { credit: '语音由 AI 合成：MiniMax 甜美女性（female-tianmei）', id: 'female', model: 'speech-2.8-turbo', provider: 'minimax', voice: 'female-tianmei' },
-  male: { credit: '语音由 AI 合成：MiniMax 青涩青年（male-qn-qingse）', id: 'male', model: 'speech-2.8-turbo', provider: 'minimax', voice: 'male-qn-qingse' },
+  female: { credit: 'AI-synthesised voice: MiniMax Sweet Female (female-tianmei)', id: 'female', model: 'speech-2.8-turbo', provider: 'minimax', voice: 'female-tianmei' },
+  male: { credit: 'AI-synthesised voice: MiniMax Young Male (male-qn-qingse)', id: 'male', model: 'speech-2.8-turbo', provider: 'minimax', voice: 'male-qn-qingse' },
 };
 
 /** where a preset's bundled recordings are served from */
