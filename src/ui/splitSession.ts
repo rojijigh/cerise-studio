@@ -1,7 +1,8 @@
+import type { Layout } from '../core/types.ts';
 import { NotSignedInError } from '../platform/index.ts';
 import { scaleLayoutHint, type SplitLayoutHint } from '../lib/samples.ts';
 import { type DetectedPart, PACK_EXTRAS, TIERS, type Tier, tierForLayers } from '../lib/splitPlan.ts';
-import { type Assembled, assembleSplit, type DoneLayer, detectExtras, drawLayer, layerDefaultPrompt, type PlacedCache, prepareSplit, type SplitCtx, type SplitLayerId } from './nbSplit.ts';
+import { type Assembled, assembleSplit, type DoneLayer, detectExtras, drawLayer, layerDefaultPrompt, type PlacedCache, prepareSplit, recalibrateSplit, type SplitCtx, type SplitLayerId } from './nbSplit.ts';
 
 export type LayerStatus = 'idle' | 'queued' | 'running' | 'done' | 'error';
 
@@ -24,6 +25,7 @@ export interface ExtraPart { checked: boolean; id: string; name: string; nameZh:
 
 export interface SplitSnapshot {
   assembling: boolean;
+  layoutReviewed?: boolean;
   /** a vision model is looking for accessories */
   detecting: boolean;
   error: string;
@@ -109,11 +111,47 @@ export class SplitSession {
     }
   }
 
+  /** The original padded image and exact boxes used to create the AI close-ups. */
+  faceCalibration(): { blob: Blob; layout: Layout; width: number; height: number } | null {
+    if (!this.ctx) return null;
+    return { blob: this.ctx.ref.blob, layout: structuredClone(this.ctx.local.layout), width: this.ctx.raw.width, height: this.ctx.raw.height };
+  }
+
+  async confirmFaceLayout(layout: Layout): Promise<void> {
+    if (!this.ctx || this.active || this.queue.length || this.assembling) throw new Error('Finish the current assembly before confirming.');
+    if (this.done.size) throw new Error('Existing generated layers use the earlier crop. Export them before starting a new split.');
+    const inside = (b: Layout['face'], outer: Layout['face']) => b.w > 0 && b.h > 0 && b.x >= outer.x && b.y >= outer.y && b.x + b.w <= outer.x + outer.w && b.y + b.h <= outer.y + outer.h;
+    const f = layout.face;
+    const l = layout.eyeL;
+    const r = layout.eyeR;
+    const m = layout.mouth;
+    const cy = (b: Layout['face']) => b.y + b.h / 2;
+    if (!inside(f, { x: 0, y: 0, w: this.ctx.raw.width, h: this.ctx.raw.height }) || ![l,r,m].every(b => inside(b,f)) ||
+        l.x + l.w > r.x || [l,r].some(b => b.h > f.h * .45 || b.w > f.w * .55) ||
+        Math.abs(cy(l) - cy(r)) > f.h * .23 || cy(m) <= Math.max(cy(l), cy(r)) || m.h > f.h * .35 ||
+        layout.neckY < m.y + m.h || layout.neckY > f.y + f.h * 1.2)
+      throw new Error('Check that the two small eye boxes and mouth box sit inside the face, and the neckline is just below the chin.');
+    this.snap = { ...this.snap, layoutReviewed: false, phase: 'preparing' };
+    this.refresh();
+    try {
+      this.ctx = await recalibrateSplit(this.ctx, { ...layout, axisX: f.x + f.w / 2 });
+      this.cache.clear();
+      this.snap = { ...this.snap, layoutReviewed: true, phase: 'ready', error: '' };
+      this.refresh();
+      await this.assemble();
+    } catch (e) {
+      this.snap = { ...this.snap, phase: 'ready' };
+      this.refresh();
+      throw e;
+    }
+  }
+
   /** Puts layers that were drawn earlier (read back from the history) in place, so nothing is drawn or paid for again. */
   async restore(layers: Map<SplitLayerId, File>, opts: { assemble?: boolean; tierId?: string } = {}): Promise<void> {
     if (!this.ctx) return;
     // the accessories of an ultra split are not looked for again: that would be another paid call over what was already drawn
     this.detected = true;
+    this.snap = { ...this.snap, layoutReviewed: true };
     this.muted = opts.assemble === false;
     this.setTier((opts.tierId as Tier['id'] | undefined) ?? tierForLayers([...layers.keys()]));
     // accessories that came with the layers (a sample pack's ahoge, ears, tail) are listed and kept, as if they had been found
@@ -237,7 +275,7 @@ export class SplitSession {
 
   /** Draws the layers (the missing ones by default). A layer already queued or running is left alone. */
   run(ids: SplitLayerId[] = this.pending()): void {
-    if (!this.ctx) return;
+    if (!this.ctx || !this.snap.layoutReviewed) return;
     for (const id of ids) {
       const cur = this.state(id).status;
       if (cur === 'running' || cur === 'queued') continue;
