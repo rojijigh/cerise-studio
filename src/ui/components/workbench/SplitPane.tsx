@@ -2,6 +2,7 @@ import { Button, Flexbox, Modal, Segmented, Tag, Text, TextArea, Tooltip } from 
 import { AlertTriangle, Check, ChevronDown, ChevronRight, Clock, Loader2, Pencil, Plus, RefreshCw, Sparkles, Square, X } from 'lucide-react';
 import { useState, useSyncExternalStore } from 'react';
 
+import { configureGemini, geminiStatus } from '../../../platform/gemini.ts';
 import { isInsufficientCredits } from '../../../lib/billing.ts';
 import { formatCredits, formatUsd, imageCredits } from '../../../lib/imageCost.ts';
 import { layerResolution, TIERS, tierImages } from '../../../lib/splitPlan.ts';
@@ -86,10 +87,30 @@ function Resplit() {
  * A split in progress, kept open: every layer with its state, a preview that follows the stage, and a way to draw any of them again
  * with an edited prompt. Whatever is drawn is on the stage at once, so the result can be judged while it is being made.
  */
+function GeminiSettings() {
+  const [key, setKey] = useState('');
+  const [limit, setLimit] = useState('1');
+  const [notice, setNotice] = useState('');
+  return <div style={{ display: 'grid', gap: 8, padding: 12, border: '1px solid currentColor', borderRadius: 8 }}>
+    <strong>Google Gemini · direct API</strong>
+    <small>Images go directly to Google. Requests may incur charges on your Google account. Your key stays in this page's memory only.</small>
+    <input aria-label="Google API key" autoComplete="off" type="password" placeholder="Paste your Gemini API key" value={key} onChange={e => setKey(e.target.value)} style={{ width: '100%', minHeight: 36 }} />
+    <label>Authorised image requests (1–40)
+      <input type="number" min={1} max={40} value={limit} onChange={e => setLimit(e.target.value)} style={{ width: '100%', minHeight: 36 }} />
+    </label>
+    <button type="button" onClick={() => { if (!key.trim()) { setNotice('Enter a key first.'); return; } const n = Number(limit); if (!Number.isInteger(n) || n < 1 || n > 40) { setNotice('Enter a whole number from 1 to 40.'); return; } configureGemini(key, n); setKey(''); setNotice('Session configured. No API call made.'); }}>Authorise requests</button>
+    <button type="button" onClick={() => { configureGemini('', 0); setKey(''); setNotice('Key removed.'); }}>Remove key</button>
+    <button type="button" onClick={() => { const s = geminiStatus(); setNotice(s.connected ? s.remaining + ' image requests remaining.' : 'No key configured.'); }}>Check request allowance</button>
+    <small>{notice}</small>
+    <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Google AI Studio API keys</a>
+  </div>;
+}
+
 export function SplitPane({ onPick, onClose, session, wb }: { onClose: () => void; onPick: () => void; session: SplitSession | null; wb: Workbench }) {
   return (
     <>
     <Gate wb={wb}>
+      <GeminiSettings />
       {session ? <Body onClose={onClose} session={session} wb={wb} /> : (
         <Flexbox data-testid="split-empty" gap={10}>
           <Text fontSize={12} type={'secondary'}>{t('sp.emptyBody')}</Text>
@@ -185,7 +206,7 @@ function Body({ onClose, session, wb }: { onClose: () => void; session: SplitSes
               {running > 0 && (
                 <Button data-testid="split-stop" icon={Square} onClick={() => session.stop()} size={'small'}>{t('sp.stop')}</Button>
               )}
-              <Button block disabled={pending === 0} icon={Sparkles} id="split-run" loading={running > 0} onClick={() => session.run()} size={'small'} variant={'primary'}>
+              <Button block disabled={pending === 0} icon={Sparkles} id="split-run" loading={running > 0} onClick={() => { if (window.confirm('Send up to ' + pending + ' image requests to Google? Charges may apply, subject to your session request limit.')) session.run(); }} size={'small'} variant={'primary'}>
                 {running > 0 ? t('sp.running').replace('{done}', String(doneCount)).replace('{total}', String(snap.layers.length)) : t('sp.run').replace('{n}', String(pending))}
               </Button>
             </Flexbox>
