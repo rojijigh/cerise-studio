@@ -140,7 +140,7 @@ export class SplitSession {
       this.refresh();
       await this.assemble();
     } catch (e) {
-      this.snap = { ...this.snap, phase: 'ready' };
+      this.snap = { ...this.snap, phase: 'ready', layoutReviewed: false, error: e instanceof Error ? e.message : String(e) };
       this.refresh();
       throw e;
     }

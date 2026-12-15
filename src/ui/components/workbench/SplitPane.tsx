@@ -1,6 +1,6 @@
 import { Button, Flexbox, Modal, Segmented, Tag, Text, TextArea, Tooltip } from '@lobehub/ui';
 import { AlertTriangle, Check, ChevronDown, ChevronRight, Clock, Loader2, Pencil, Plus, RefreshCw, Sparkles, Square, X } from 'lucide-react';
-import { useState, useSyncExternalStore } from 'react';
+import { useRef, useState, useSyncExternalStore } from 'react';
 
 import { configureGemini, geminiStatus } from '../../../platform/gemini.ts';
 import { isInsufficientCredits } from '../../../lib/billing.ts';
@@ -127,6 +127,7 @@ export function SplitPane({ onPick, onClose, session, wb }: { onClose: () => voi
 function Body({ onClose, session, wb }: { onClose: () => void; session: SplitSession; wb: Workbench }) {
   const snap = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const [extrasOpen, setExtrasOpen] = useState(false);
+  const calibrationRef = useRef<HTMLDivElement>(null);
   const priceOf = (id: string) => imageCredits(wb.pricing, { inputImages: 1, resolution: layerResolution(id) });
   const pending = snap.layers.filter((l) => l.status === 'idle' || l.status === 'error').length;
   const todo = snap.layers.filter((l) => l.status !== 'done').length;
@@ -154,7 +155,7 @@ function Body({ onClose, session, wb }: { onClose: () => void; session: SplitSes
       {snap.phase === 'ready' && snap.layers.some((l) => l.status === 'error' && isInsufficientCredits(l.error)) && <CreditNotice error="insufficient credits" wb={wb} />}
       {snap.phase === 'ready' && (
         <>
-          {!snap.layoutReviewed && <FaceCalibration session={session} busy={snap.assembling} />}
+          {!snap.layoutReviewed && <div ref={calibrationRef}><FaceCalibration key={snap.sourceUrl} session={session} busy={snap.assembling} /></div>}
           {snap.layoutReviewed && <Text fontSize={12} type={'secondary'}>Face reference checked. Paid layer generation enabled.</Text>}
           <Flexbox gap={6}>
             <Tooltip title={`${t('sp.tier')}\n${t(`split.tier.${tier.id}.body`)}`}>
@@ -198,11 +199,13 @@ function Body({ onClose, session, wb }: { onClose: () => void; session: SplitSes
           </Flexbox>
 
           <Flexbox gap={6}>
+            {!snap.layoutReviewed && <div role="status" style={{ padding: 10, border: '1px solid #d6a34d', borderRadius: 8 }}><strong>Generation locked: confirm face first</strong><p style={{ margin: '6px 0' }}>Your Google request allowance is separate. Review the face masks and press Confirm face and rebuild crops to unlock generation.</p><button type="button" onClick={() => calibrationRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })}>Go to face calibration</button></div>}
+            {!snap.layoutReviewed && snap.error && <Text type={'danger'}>{snap.error}</Text>}
             <Text data-testid="split-cost" fontSize={12} type={'secondary'}>
               {todo === 0
                 ? t('sp.allDone')
                 : cost === undefined
-                  ? t('sp.pendingNoPrice').replace('{n}', String(todo))
+                  ? `${todo} layers remaining. Google API charges may apply.`
                   : t('sp.pending').replace('{n}', String(todo)).replace('{usd}', formatUsd(cost)).replace('{credits}', formatCredits(cost))}
             </Text>
             <Flexbox gap={6} horizontal>
