@@ -28,6 +28,7 @@ import {
   unionRect,
 } from '../lib/splitPlan.ts';
 import { blobToRaw, rawToCanvas } from './imageio.ts';
+import { inspectLayerImage, REQUIRED_LAYERS, safeDetail, splitStage } from '../lib/splitDiagnostics.ts';
 import { type Model, rebuildFromLayout, splitLocal } from './model.ts';
 import type { Layout, RawImage } from '../core/types.ts';
 
@@ -89,9 +90,9 @@ const CROP_RATIO: Record<CropId, Ratio> = { eyes: '16:9', face: '3:4' };
 
 /** Everything that can fail without costing anything: decode the picture, find the face, cut the close-ups. */
 export async function prepareSplit(source: Blob, layout?: Partial<Layout>): Promise<SplitCtx> {
-  const ref = await prepareReference(source);
-  const raw = await blobToRaw(ref.blob, 2048);
-  let local = splitLocal('source', raw);
+  const ref = await splitStage('Import / reference preparation', () => prepareReference(source));
+  const raw = await splitStage('Reference decoding', () => blobToRaw(ref.blob, 2048));
+  let local = await splitStage('Local detection / masks', async () => splitLocal('source', raw));
   // a layout given in pixels of the source picture replaces the one found in it (local detection is unreliable on pale hair).
   // The source is assumed to have a supported ratio already, so the reference canvas is just the source scaled.
   if (layout) {
@@ -108,7 +109,7 @@ export async function prepareSplit(source: Blob, layout?: Partial<Layout>): Prom
     l.neckY = layout.neckY !== undefined ? layout.neckY * k : l.face.y + l.face.h;
     local = rebuildFromLayout(local, l);
   }
-  return { crops: await makeCloseups(raw, local.layout), local, raw, ref, uploads: new Map() };
+  return { crops: await splitStage('Face / eye crop preparation', () => makeCloseups(raw, local.layout)), local, raw, ref, uploads: new Map() };
 }
 
 /** Rebuild both local segmentation and the actual references sent to Google. Coordinates are on the padded reference. */
@@ -146,11 +147,19 @@ const referenceUrl = (ctx: SplitCtx, which: 'full' | CropId): Promise<string> =>
 export async function drawLayer(ctx: SplitCtx, id: SplitLayerId, prompt: string, signal: AbortSignal, onStatus?: (s: string) => void): Promise<File> {
   const full = id in LAYERS || isCustomLayer(id);
   const crop = full ? null : CLOSEUPS[id as CloseupId].crop;
-  const reference = await referenceUrl(ctx, crop ?? 'full');
+  const reference = await splitStage('Reference preparation', () => referenceUrl(ctx, crop ?? 'full'));
   ctx.topic ??= createImageTopic();
-  const topicId = await ctx.topic;
-  const img = await generateImage({ aspectRatio: crop ? CROP_RATIO[crop] : ctx.ref.ratio, imageUrls: [reference], prompt: LAYER_PREFIX + prompt, resolution: layerResolution(id), topicId }, { onStatus, signal });
-  return new File([await fetchGeneratedBlob(img.url)], `${id}.png`, { type: 'image/png' });
+  const topicId = await splitStage('Image session', () => ctx.topic!);
+  const img = await splitStage('Google generation', () => generateImage({ aspectRatio: crop ? CROP_RATIO[crop] : ctx.ref.ratio, imageUrls: [reference], prompt: LAYER_PREFIX + prompt, resolution: layerResolution(id), topicId }, { onStatus, signal }));
+  const blob = await splitStage('Image retrieval (request may be billed)', () => fetchGeneratedBlob(img.url));
+  const geometry = crop ? ctx.crops.get(crop)!.geom : null;
+  const ratio = geometry ? geometry.canvasW / geometry.canvasH : ctx.ref.width / ctx.ref.height;
+  await splitStage('Output validation (request may be billed)', async () => {
+    const raw = await blobToRaw(blob, 512);
+    const check = inspectLayerImage(id, raw, ratio);
+    if (check.issue) throw new Error(check.issue);
+  });
+  return new File([blob], `${id}.png`, { type: 'image/png' });
 }
 
 export interface DoneLayer { file: File; version: number }
@@ -265,20 +274,20 @@ export async function assembleSplit(ctx: SplitCtx, name: string, ids: SplitLayer
       }
     }
     bmp.close();
+    if (!parts.length) warn = REQUIRED_LAYERS.has(id) ? 'No usable pixels remained after trimming / alignment. Local fallback retained where available.' : 'No usable pixels remained; this optional feature may be absent.';
     const out = { parts, ...(warn ? { warn } : {}) };
     cache.set(key, out);
     return out;
   };
 
   const has = (id: string) => done.has(id);
-  const eyeSplitComplete = EYE_SPLIT_BASE.every(has);
   const parts: PlacedLayer[] = [];
   const warnings: Record<string, string> = {};
   for (const id of ids) {
     if (!done.has(id)) continue;
-    // an eye drawn in pieces is only shown once its base pieces are all there, else it would sit half-drawn over the local eye
-    if (/^eye_(sclera|iris|highlight|lashes)$/.test(id) && !eyeSplitComplete) continue;
-    const placed = await placeLayer(id);
+    let placed: Placed;
+    try { placed = await placeLayer(id); }
+    catch (e) { warnings[id] = 'Layer decode / placement failed: ' + safeDetail(e); continue; }
     parts.push(...placed.parts.map(p => {
       const a = accessoryAnchors[p.id];
       if (!a) return p;
@@ -287,6 +296,11 @@ export async function assembleSplit(ctx: SplitCtx, name: string, ids: SplitLayer
     if (placed.warn) warnings[id] = placed.warn;
   }
 
+  const eyeSplitComplete = EYE_SPLIT_BASE.every(id => ['l','r'].every(side => parts.some(p => p.id === 'eye_'+side+'_'+id.slice(4))));
+  if (!eyeSplitComplete) {
+    for (let i=parts.length-1;i>=0;i--) if (/^eye_[lr]_(sclera|iris|highlight|lashes)$/.test(parts[i].id)) parts.splice(i,1);
+    for (const id of EYE_SPLIT_BASE) if (has(id) && !warnings[id]) warnings[id] = 'Waiting for all six usable left/right eye base pieces; local eye retained.';
+  }
   // Do not replace the intact torso until BOTH new garments contain actual pixels.
   // Partial or empty generations leave the existing body visible.
   const outfitParts = new Set<string>(OUTFIT_LAYERS);
@@ -296,7 +310,7 @@ export async function assembleSplit(ctx: SplitCtx, name: string, ids: SplitLayer
   } else {
     for (let i = parts.length - 1; i >= 0; i--) if (outfitParts.has(parts[i].id)) parts.splice(i, 1);
   }
-  const drawnIds = new Set(ids.filter((id) => has(id) && !(/^eye_(sclera|iris|highlight|lashes)$/.test(id) && !eyeSplitComplete)));
+  const drawnIds = new Set(ids.filter(id => parts.some(p=>p.id===id) || (eyeSplitComplete && EYE_SPLIT_BASE.includes(id))));
   if (outfitComplete) drawnIds.add('body');
   const replaced = new Set<string>();
   for (const id of drawnIds) for (const r of SUPERSEDES[id] ?? []) replaced.add(r);

@@ -1,4 +1,5 @@
 import type { Layout } from '../core/types.ts';
+import { faceLayoutIssues, safeDetail } from '../lib/splitDiagnostics.ts';
 import { NotSignedInError } from '../platform/index.ts';
 import { scaleLayoutHint, type SplitLayoutHint } from '../lib/samples.ts';
 import { type DetectedPart, OUTFIT_LAYERS, PACK_EXTRAS, TIERS, type Tier, tierForLayers } from '../lib/splitPlan.ts';
@@ -27,6 +28,7 @@ export interface SplitSnapshot {
   assembling: boolean;
   layoutReviewed?: boolean;
   outfitSplit?: boolean;
+  assemblyError?: string;
   accessoryAnchors?: Record<string, { x: number; y: number }>;
   /** a vision model is looking for accessories */
   detecting: boolean;
@@ -110,7 +112,7 @@ export class SplitSession {
       this.refresh();
       if (opts.assemble !== false) void this.assemble();
     } catch (e) {
-      this.snap = { ...this.snap, error: (e as Error).message, phase: 'error' };
+      this.snap = { ...this.snap, error: safeDetail(e), phase: 'error' };
       this.refresh();
     }
   }
@@ -121,20 +123,33 @@ export class SplitSession {
     return { blob: this.ctx.ref.blob, layout: structuredClone(this.ctx.local.layout), width: this.ctx.raw.width, height: this.ctx.raw.height };
   }
 
+  /** Actual references sent to the image model, never credentials or request payloads. */
+  referencePreviews(): { id: string; blob: Blob }[] {
+    return this.ctx ? [...this.ctx.crops].map(([id, crop]) => ({ id, blob: crop.blob })) : [];
+  }
+
+  diagnosticReport(): string {
+    const ctx = this.ctx;
+    const layout = ctx?.local.layout;
+    return JSON.stringify({
+      version: 'cerise-diagnostics-1', time: new Date().toISOString(), tier: this.snap.tierId,
+      phase: this.snap.phase, faceConfirmed: !!this.snap.layoutReviewed,
+      referenceSize: ctx ? { width: ctx.raw.width, height: ctx.raw.height } : null,
+      layout: layout ?? null,
+      faceChecks: ctx && layout ? faceLayoutIssues(layout, ctx.raw.width, ctx.raw.height) : [],
+      crops: ctx ? [...ctx.crops].map(([id,crop])=>({id,geometry:crop.geom})) : [],
+      localParts: ctx?.local.parts.map(p=>({id:p.id,x:p.x,y:p.y,w:p.image.width,h:p.image.height})) ?? [],
+      error: safeDetail(this.snap.error), assemblyError: safeDetail(this.snap.assemblyError ?? ''),
+      layers: this.snap.layers.map(l=>({id:l.id,status:l.status,version:l.version,error:safeDetail(l.error),warning:safeDetail(l.warn)})),
+    }, null, 2);
+  }
+
   async confirmFaceLayout(layout: Layout): Promise<void> {
     if (!this.ctx || this.active || this.queue.length || this.assembling) throw new Error('Finish the current assembly before confirming.');
     if (this.done.size) throw new Error('Existing generated layers use the earlier crop. Export them before starting a new split.');
-    const inside = (b: Layout['face'], outer: Layout['face']) => b.w > 0 && b.h > 0 && b.x >= outer.x && b.y >= outer.y && b.x + b.w <= outer.x + outer.w && b.y + b.h <= outer.y + outer.h;
+    const issues = faceLayoutIssues(layout, this.ctx.raw.width, this.ctx.raw.height);
+    if (issues.length) throw new Error(issues.join(' '));
     const f = layout.face;
-    const l = layout.eyeL;
-    const r = layout.eyeR;
-    const m = layout.mouth;
-    const cy = (b: Layout['face']) => b.y + b.h / 2;
-    if (!inside(f, { x: 0, y: 0, w: this.ctx.raw.width, h: this.ctx.raw.height }) || ![l,r,m].every(b => inside(b,f)) ||
-        l.x + l.w > r.x || [l,r].some(b => b.h > f.h * .45 || b.w > f.w * .55) ||
-        Math.abs(cy(l) - cy(r)) > f.h * .23 || cy(m) <= Math.max(cy(l), cy(r)) || m.h > f.h * .35 ||
-        layout.neckY < m.y + m.h || layout.neckY > f.y + f.h * 1.2)
-      throw new Error('Check that the two small eye boxes and mouth box sit inside the face, and the neckline is just below the chin.');
     this.snap = { ...this.snap, layoutReviewed: false, phase: 'preparing' };
     this.refresh();
     try {
@@ -385,7 +400,7 @@ export class SplitSession {
       if ((e as Error).name === 'AbortError') return;
       if (e instanceof NotSignedInError) this.hooks.onAuthError();
       // a layer that was drawn before keeps showing while its redraw failed
-      this.patch(id, { error: (e as Error).message, status: this.done.has(id) ? 'done' : 'error' });
+      this.patch(id, { error: safeDetail(e), status: this.done.has(id) ? 'done' : 'error' });
     }
   }
 
@@ -412,8 +427,9 @@ export class SplitSession {
         }
         this.hooks.onAssemble(split, !this.assembledOnce);
         this.assembledOnce = true;
+        this.snap = { ...this.snap, assemblyError: '' };
       } catch (e) {
-        this.snap = { ...this.snap, error: (e as Error).message };
+        this.snap = { ...this.snap, assemblyError: 'Assembly / rig build: ' + safeDetail(e) };
       }
     } while (this.dirty && !this.abort.signal.aborted);
     this.assembling = false;

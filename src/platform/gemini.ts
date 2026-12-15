@@ -44,7 +44,7 @@ async function encode(blob: Blob): Promise<string> {
 }
 
 type ImagePart = { inlineData?: { data?: string; mimeType?: string }; thought?: boolean };
-type GoogleResponse = { candidates?: { content?: { parts?: ImagePart[] }; finishReason?: string }[] };
+type GoogleResponse = { candidates?: { content?: { parts?: ImagePart[] }; finishReason?: string }[]; promptFeedback?: { blockReason?: string } };
 
 function errorMessage(status: number): string {
   if (status === 429) return 'Google rate limit or quota reached. Check Google AI Studio usage and try later.';
@@ -87,6 +87,9 @@ export const geminiAI: Partial<PlatformServices['ai']> = {
       signal: opts?.signal,
       credentials: 'omit',
       referrerPolicy: 'no-referrer',
+    }).catch((e: unknown) => {
+      if (opts?.signal?.aborted) throw e;
+      throw new Error('Google network request failed or was blocked by the browser. The request may have reached Google; check usage before retrying.');
     });
     if (!response.ok) {
       const payload = await response.json().catch(() => null) as { error?: { status?: unknown; message?: unknown } } | null;
@@ -97,7 +100,12 @@ export const geminiAI: Partial<PlatformServices['ai']> = {
     }
     const result = await response.json() as GoogleResponse;
     const part = result.candidates?.flatMap(c => c.content?.parts ?? []).find(p => !p.thought && p.inlineData?.data);
-    if (!part?.inlineData?.data) throw new Error('Google returned no image. The request may still have been billed.');
+    if (!part?.inlineData?.data) {
+      const enumValue = (v: unknown) => typeof v === 'string' && /^[A-Z_0-9]{1,80}$/.test(v) ? v : 'UNKNOWN';
+      const finish = result.candidates?.map(c => enumValue(c.finishReason)).join(', ') || 'no candidates';
+      const block = result.promptFeedback?.blockReason ? '; prompt block: ' + enumValue(result.promptFeedback.blockReason) : '';
+      throw new Error('Google returned no image; finish reason: ' + finish + block + '. The request may still have been billed.');
+    }
     const raw = atob(part.inlineData.data);
     const bytes = Uint8Array.from(raw, c => c.charCodeAt(0));
     const type = part.inlineData.mimeType || 'image/png';

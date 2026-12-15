@@ -1,6 +1,6 @@
 import { Button, Flexbox, Modal, Segmented, Tag, Text, TextArea, Tooltip } from '@lobehub/ui';
 import { AlertTriangle, Check, ChevronDown, ChevronRight, Clock, Loader2, Pencil, Plus, RefreshCw, Sparkles, Square, X } from 'lucide-react';
-import { useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import { configureGemini, geminiStatus } from '../../../platform/gemini.ts';
 import { isInsufficientCredits } from '../../../lib/billing.ts';
@@ -17,6 +17,7 @@ import { CreditNotice } from './CreditNotice.tsx';
 import { Gate } from './Gate.tsx';
 import { FaceCalibration } from './FaceCalibration.tsx';
 import { AccessoryAnchors } from './AccessoryAnchors.tsx';
+import { downloadBytes } from '../../imageio.ts';
 import type { Workbench } from './useWorkbench.ts';
 
 const HAIR_IDS = new Set(['back_hair', 'front_hair', 'hair_side_l', 'hair_side_r', 'hair_tip_l', 'hair_tip_r', 'ahoge']);
@@ -63,8 +64,8 @@ function Row({ layer, perImage, session, canGenerate }: { layer: SplitLayerState
           variant={'text'}
         />
       </Flexbox>
-      {layer.warn && <Text data-testid={`warn-${layer.id}`} fontSize={12} type={'warning'}>{t(`sp.warn.${layer.warn}`)}</Text>}
-      {layer.error && !running && <Text fontSize={12} type={'danger'}>{isInsufficientCredits(layer.error) ? t('wb.noCreditsShort') : layer.error}</Text>}
+      {layer.warn && <Text data-testid={`warn-${layer.id}`} fontSize={12} type={'warning'}>{layer.warn === 'faceCovered' ? t('sp.warn.faceCovered') : layer.warn}</Text>}
+      {layer.error && !running && <Text fontSize={12} type={'danger'}>{layer.status === 'done' ? 'Redraw failed; previous image kept. ' : ''}{layer.error}</Text>}
       {editing && (
         <Flexbox gap={6}>
           <TextArea autoSize={{ maxRows: 8, minRows: 3 }} onChange={(e) => session.setPrompt(layer.id, e.target.value)} value={layer.prompt} />
@@ -130,6 +131,26 @@ export function SplitPane({ onPick, onClose, session, wb }: { onClose: () => voi
   );
 }
 
+function DetectionDiagnostics({ session, reviewed }: { session: SplitSession; reviewed: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [refs, setRefs] = useState<{ id: string; url: string }[]>([]);
+  useEffect(() => {
+    if (!open) return;
+    const urls = session.referencePreviews().map(p=>({id:p.id,url:URL.createObjectURL(p.blob)}));
+    setRefs(urls);
+    return () => { urls.forEach(p=>URL.revokeObjectURL(p.url)); };
+  }, [session, reviewed, open]);
+  return <section style={{display:'grid',gap:8,padding:10,border:'1px solid currentColor',borderRadius:8}}>
+    <button type="button" onClick={()=>setOpen(!open)} aria-expanded={open}>Detection & failure diagnostics {open?'−':'+'}</button>
+    {open && <>
+      <small>Actual AI reference crops. If an eye or mouth is missing, correct the face boxes before paying. These checks are geometric, not semantic proof that every mask is correct.</small>
+      {refs.map(p=><div key={p.id}><small>{p.id === 'eyes'?'Eye reference':'Face reference'}</small><img alt={p.id+' reference'} src={p.url} style={{display:'block',width:'100%',maxHeight:280,objectFit:'contain',background:'#fff'}}/></div>)}
+      <small>{reviewed?'Face confirmed.':'Unconfirmed automatic layout.'} Reports contain coordinates, statuses and failure reasons, not images, prompts or keys.</small>
+    </>}
+    <button type="button" onClick={()=>downloadBytes(session.diagnosticReport(),'cerise-diagnostics.json','application/json')}>Export diagnostic report · free</button>
+  </section>;
+}
+
 function Body({ onClose, session, wb }: { onClose: () => void; session: SplitSession; wb: Workbench }) {
   const snap = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const [extrasOpen, setExtrasOpen] = useState(false);
@@ -158,6 +179,9 @@ function Body({ onClose, session, wb }: { onClose: () => void; session: SplitSes
       {snap.phase === 'preparing' && <Text type={'secondary'}>{t('sp.preparing')}</Text>}
       {snap.phase === 'error' && (snap.error === 'noForeground' ? <Text data-testid="split-error" type={'danger'}>{t('noForeground')}</Text> : <CreditNotice error={snap.error ?? ''} wb={wb} />)}
 
+      {snap.phase !== 'preparing' && <DetectionDiagnostics key={snap.sourceUrl} session={session} reviewed={!!snap.layoutReviewed} />}
+      {snap.phase === 'error' && <Text type={'danger'}>{snap.error}</Text>}
+      {snap.assemblyError && <Text type={'danger'}>{snap.assemblyError} — no automatic redraw was requested.</Text>}
       {snap.phase === 'ready' && snap.layers.some((l) => l.status === 'error' && isInsufficientCredits(l.error)) && <CreditNotice error="insufficient credits" wb={wb} />}
       {snap.phase === 'ready' && (
         <>
