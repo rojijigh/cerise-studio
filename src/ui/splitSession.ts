@@ -398,7 +398,7 @@ export class SplitSession {
 
   private refresh(): void {
     const ids = this.ids();
-    const names = new Map(this.extras.map((e) => [e.id, e.name]));
+    const names = new Map(this.extras.map((e) => [e.id, e.nameZh || e.name]));
     this.snap = {
       ...this.snap,
       extras: this.tier.id === 'ultra' ? this.extras.map((e) => ({ checked: this.chosen.has(e.id), id: e.id, name: e.name, nameZh: e.nameZh })) : [],

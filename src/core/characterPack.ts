@@ -140,7 +140,7 @@ export function voiceManifest(p: CharacterPackInput): Record<string, unknown> | 
   return {
     format: 1,
     id: `${p.id}-voice`,
-    name: `${p.name} voice`,
+    name: `${p.name} 的语音`,
     character: p.id,
     ...(p.voice.engine ? { engine: p.voice.engine } : {}),
     ...(p.voice.voiceId ? { voiceId: p.voice.voiceId } : {}),

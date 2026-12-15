@@ -6,7 +6,7 @@ import { configureGemini, geminiStatus } from '../../../platform/gemini.ts';
 import { isInsufficientCredits } from '../../../lib/billing.ts';
 import { formatCredits, formatUsd, imageCredits } from '../../../lib/imageCost.ts';
 import { layerResolution, TIERS, tierImages } from '../../../lib/splitPlan.ts';
-import { getLang, t } from '../../i18n.ts';
+import { t } from '../../i18n.ts';
 import type { SplitLayerState, SplitSession } from '../../splitSession.ts';
 import { useSnapshot } from '../../store.tsx';
 import { CreditNotice } from './CreditNotice.tsx';
@@ -187,7 +187,7 @@ function Body({ onClose, session, wb }: { onClose: () => void; session: SplitSes
                       {snap.extras.map((e) => (
                         <label key={e.id} style={{ alignItems: 'center', cursor: 'pointer', display: 'flex', fontSize: 13, gap: 4 }}>
                           <input checked={e.checked} onChange={() => session.toggleExtra(e.id)} type="checkbox" />
-                          {getLang() === 'zh' ? e.nameZh || e.name : e.name}
+                          {e.nameZh || e.name}
                         </label>
                       ))}
                     </Flexbox>

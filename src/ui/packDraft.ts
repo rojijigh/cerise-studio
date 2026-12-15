@@ -4,7 +4,7 @@ import { TOUCH_TIERS, TOUCH_ZONE_IDS, buildCharacterPack, type CharacterPackInpu
 import type { Controller } from '../core/controller.ts';
 import { buildLinesPrompt, LINES_SCHEMA, parseGeneratedLines } from '../core/lineGen.ts';
 import { VOICE_PRESETS, presetBase, type VoicePresetId } from '../core/voicePresets.ts';
-import { ENGLISH_STREAK, ENGLISH_TOUCH, ENGLISH_VOICE_LINES, PRESET_STREAK, PRESET_TOUCH, PRESET_VOICE_LINES } from '../core/presetLines.ts';
+import { PRESET_STREAK, PRESET_TOUCH, PRESET_VOICE_LINES } from '../core/presetLines.ts';
 import { autoZones } from '../core/touchZones.ts';
 import { askAssistant, synthesizeSpeech, type SpeechOptions } from '../platform/index.ts';
 import { getLang } from './i18n.ts';
@@ -48,9 +48,9 @@ export interface CharacterConfig {
 }
 
 /** LobePet's own touch lines to start from: every zone and tier is filled, so nothing is missing and the user edits what she says */
-const presetTouch = (): PackState['touchLines'] => Object.fromEntries(Object.entries(getLang() === 'zh' ? PRESET_TOUCH : ENGLISH_TOUCH).map(([z, tiers]) => [z, { high: [...tiers.high], low: [...tiers.low], mid: [...tiers.mid] }]));
+const presetTouch = (): PackState['touchLines'] => Object.fromEntries(Object.entries(PRESET_TOUCH).map(([z, tiers]) => [z, { high: [...tiers.high], low: [...tiers.low], mid: [...tiers.mid] }]));
 const emptyProfile = (): Profile => ({ author: '', description: '', framing: '', gender: '', name: '' });
-const empty = (): PackState => ({ generating: false, id: '', lines: [], persona: '', playing: null, profile: emptyProfile(), speech: {}, streak: { angry: [...(getLang() === 'zh' ? PRESET_STREAK : ENGLISH_STREAK).angry], annoyed: [...(getLang() === 'zh' ? PRESET_STREAK : ENGLISH_STREAK).annoyed] }, touchLines: presetTouch(), zones: {} });
+const empty = (): PackState => ({ generating: false, id: '', lines: [], persona: '', playing: null, profile: emptyProfile(), speech: {}, streak: { angry: [...PRESET_STREAK.angry], annoyed: [...PRESET_STREAK.annoyed] }, touchLines: presetTouch(), zones: {} });
 
 export const slugId = (name: string): string => {
   const s = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
@@ -158,7 +158,7 @@ export class PackDraft {
     for (const tiers of Object.values(this.state.touchLines)) for (const ls of Object.values(tiers ?? {})) for (const l of ls ?? []) if (l.trim()) touch.add(l.trim());
     for (const l of [...this.state.streak.annoyed, ...this.state.streak.angry]) if (l.trim()) touch.add(l.trim());
     const t = [...touch].filter((l) => !have.has(l));
-    return { preset: (getLang() === 'zh' ? PRESET_VOICE_LINES : ENGLISH_VOICE_LINES).filter((l) => !have.has(l) && !touch.has(l)), touch: t };
+    return { preset: PRESET_VOICE_LINES.filter((l) => !have.has(l) && !touch.has(l)), touch: t };
   };
 
   addLine = (text: string, blob: Blob, ext: VoiceLine['ext']): void => {

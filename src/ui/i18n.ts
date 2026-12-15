@@ -948,7 +948,6 @@ const ja: Dict = {
 };
 
 const en: Dict = {
-  fps: 'FPS',
   'wb.noCredits': 'Out of credits',
   'wb.noCreditsBody': 'Generating spends credits from your LobeHub account. Top up on LobeHub, come back and press "Retry after top-up".',
   'wb.topUp': 'Top up on LobeHub',
@@ -1012,13 +1011,13 @@ const en: Dict = {
   'draft.discard': 'Discard changes',
   'draft.neverSaved': 'Not saved yet. Use Save to works (bottom left) to make it a work.',
   'meshBtn': 'Mesh',
-  'explode.btn': '3D layer view',
+  'explode.btn': '3D layers',
   'explode.hint': 'Pull the layers apart along Z and inspect the stack in perspective',
   'explode.amount': '3D Z-axis explode',
   'explode.reset': 'Reset view',
   'explode.tip': 'Drag the stage to orbit, right-drag to pan, scroll to zoom.',
   'stageBg': 'Stage background',
-  'stageBg.grid': 'Grid lines',
+  'stageBg.grid': 'Grid',
   'stageBg.alpha': 'Alpha',
   'stageBg.green': 'Green',
   'stageBg.dark': 'Dark',
@@ -1375,8 +1374,8 @@ const en: Dict = {
   'pack.linePlaceholder': 'Type a line, e.g. Welcome back!',
   'pack.generate': 'Generate voice',
   'pack.upload': 'Upload audio',
-  'pack.genericTitle': 'Bundled Mandarin recordings',
-  'pack.genericHint': 'The bundled voice packs contain Mandarin audio, not English. Use them only if you want Mandarin recordings; upload your own recordings for English dialogue. Existing recordings are preserved.',
+  'pack.genericTitle': 'Generic voice',
+  'pack.genericHint': "Use LobePet's built-in male / female voice: its 130-odd everyday lines are added at once (lines she already has a recording for stay), then listen and replace them one by one. The voice you pick is also used by Generate below. The exported pack carries the 'AI-synthesised voice' credit.",
   'pack.applyFemale': 'Use generic female voice',
   'pack.applyMale': 'Use generic male voice',
   'pack.applied': '{n} recordings added',
@@ -1557,22 +1556,30 @@ const dicts: Record<Lang, Dict> = { en: { ...en }, ja: { ...ja }, zh: { ...zh } 
 export function addMessages(messages: Partial<Record<Lang, Dict>>): void {
   for (const l of Object.keys(messages) as Lang[]) Object.assign(dicts[l], messages[l]);
 }
-let lang: Lang = 'en';
+let lang: Lang = 'zh';
 
 export function getLang(): Lang {
   return lang;
 }
 
-// Language switches apply to the current open editor only. Every new launch starts in English.
 export function setLang(l: Lang): void {
   lang = l;
+  try {
+    localStorage.setItem('l2d-lang', l);
+  } catch {
+    /* ignore */
+  }
 }
 
 export function initLang(): void {
-  lang = 'en';
-  if (typeof document !== 'undefined') document.documentElement.lang = 'en';
+  try {
+    const s = localStorage.getItem('l2d-lang') as Lang | null;
+    if (s && dicts[s]) lang = s;
+  } catch {
+    /* ignore */
+  }
 }
 
-export const t = (key: string): string => dicts[lang][key] ?? dicts.en[key] ?? key;
-export const paramLabel = (id: string): string => LABELS[id]?.[lang] ?? LABELS[id]?.en ?? id;
-export const partLabel = (id: string): string => PART_LABELS[id]?.[lang] ?? PART_LABELS[id]?.en ?? id;
+export const t = (key: string): string => dicts[lang][key] ?? dicts.zh[key] ?? key;
+export const paramLabel = (id: string): string => LABELS[id]?.[lang] ?? id;
+export const partLabel = (id: string): string => PART_LABELS[id]?.[lang] ?? id;
