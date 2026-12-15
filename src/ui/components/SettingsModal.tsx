@@ -5,8 +5,8 @@ import { t } from '../i18n.ts';
 import { useSnapshot, useStudio } from '../store.tsx';
 
 const LANGS: { label: string; value: Lang }[] = [
-  { label: '中文', value: 'zh' },
-  { label: '日本語', value: 'ja' },
+  { label: 'Chinese', value: 'zh' },
+  { label: 'Japanese', value: 'ja' },
   { label: 'English', value: 'en' },
 ];
 
