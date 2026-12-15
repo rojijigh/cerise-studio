@@ -1556,7 +1556,7 @@ const dicts: Record<Lang, Dict> = { en: { ...en }, ja: { ...ja }, zh: { ...zh } 
 export function addMessages(messages: Partial<Record<Lang, Dict>>): void {
   for (const l of Object.keys(messages) as Lang[]) Object.assign(dicts[l], messages[l]);
 }
-let lang: Lang = 'zh';
+let lang: Lang = 'en';
 
 export function getLang(): Lang {
   return lang;
@@ -1565,7 +1565,7 @@ export function getLang(): Lang {
 export function setLang(l: Lang): void {
   lang = l;
   try {
-    localStorage.setItem('l2d-lang', l);
+    localStorage.setItem('cerise-lang', l);
   } catch {
     /* ignore */
   }
@@ -1573,13 +1573,14 @@ export function setLang(l: Lang): void {
 
 export function initLang(): void {
   try {
-    const s = localStorage.getItem('l2d-lang') as Lang | null;
+    const s = localStorage.getItem('cerise-lang') as Lang | null;
     if (s && dicts[s]) lang = s;
   } catch {
     /* ignore */
   }
+  if (typeof document !== 'undefined') document.documentElement.lang = lang === 'zh' ? 'zh-CN' : lang;
 }
 
-export const t = (key: string): string => dicts[lang][key] ?? dicts.zh[key] ?? key;
+export const t = (key: string): string => dicts[lang][key] ?? dicts.en[key] ?? key;
 export const paramLabel = (id: string): string => LABELS[id]?.[lang] ?? id;
 export const partLabel = (id: string): string => PART_LABELS[id]?.[lang] ?? id;
