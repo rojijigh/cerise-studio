@@ -11,6 +11,7 @@ import type { SplitLayerState, SplitSession } from '../../splitSession.ts';
 import { useSnapshot } from '../../store.tsx';
 import { CreditNotice } from './CreditNotice.tsx';
 import { Gate } from './Gate.tsx';
+import { FaceCalibration } from './FaceCalibration.tsx';
 import type { Workbench } from './useWorkbench.ts';
 
 const HAIR_IDS = new Set(['back_hair', 'front_hair', 'hair_side_l', 'hair_side_r', 'hair_tip_l', 'hair_tip_r', 'ahoge']);
@@ -27,7 +28,7 @@ const GROUPS: { id: 'hair' | 'body' | 'face' | 'eyes' | 'extra'; match: (id: str
 
 const checker = 'repeating-conic-gradient(rgba(128,128,128,.25) 0% 25%, transparent 0% 50%) 50% / 10px 10px';
 
-function Row({ layer, perImage, session }: { layer: SplitLayerState; perImage: number | undefined; session: SplitSession }) {
+function Row({ layer, perImage, session, canGenerate }: { layer: SplitLayerState; perImage: number | undefined; session: SplitSession; canGenerate: boolean }) {
   const [editing, setEditing] = useState(false);
   const queued = layer.status === 'queued';
   const running = layer.status === 'running' || queued;
@@ -48,7 +49,7 @@ function Row({ layer, perImage, session }: { layer: SplitLayerState; perImage: n
         <Button disabled={running} icon={Pencil} onClick={() => setEditing((v) => !v)} size={'small'} title={t('sp.edit')} variant={editing ? 'secondary' : 'text'} />
         <Button
           data-testid={`regen-${layer.id}`}
-          disabled={running}
+          disabled={running || !canGenerate}
           icon={layer.status === 'idle' ? Sparkles : RefreshCw}
           onClick={() => session.regenerate(layer.id)}
           size={'small'}
@@ -153,6 +154,8 @@ function Body({ onClose, session, wb }: { onClose: () => void; session: SplitSes
       {snap.phase === 'ready' && snap.layers.some((l) => l.status === 'error' && isInsufficientCredits(l.error)) && <CreditNotice error="insufficient credits" wb={wb} />}
       {snap.phase === 'ready' && (
         <>
+          {!snap.layoutReviewed && <FaceCalibration session={session} busy={snap.assembling} />}
+          {snap.layoutReviewed && <Text fontSize={12} type={'secondary'}>Face reference checked. Paid layer generation enabled.</Text>}
           <Flexbox gap={6}>
             <Tooltip title={`${t('sp.tier')}\n${t(`split.tier.${tier.id}.body`)}`}>
               <div>
@@ -206,7 +209,7 @@ function Body({ onClose, session, wb }: { onClose: () => void; session: SplitSes
               {running > 0 && (
                 <Button data-testid="split-stop" icon={Square} onClick={() => session.stop()} size={'small'}>{t('sp.stop')}</Button>
               )}
-              <Button block disabled={pending === 0} icon={Sparkles} id="split-run" loading={running > 0} onClick={() => { if (window.confirm('Send up to ' + pending + ' image requests to Google? Charges may apply, subject to your session request limit.')) session.run(); }} size={'small'} variant={'primary'}>
+              <Button block disabled={pending === 0 || !snap.layoutReviewed} icon={Sparkles} id="split-run" loading={running > 0} onClick={() => { if (window.confirm('Send up to ' + pending + ' image requests to Google? Charges may apply, subject to your session request limit.')) session.run(); }} size={'small'} variant={'primary'}>
                 {running > 0 ? t('sp.running').replace('{done}', String(doneCount)).replace('{total}', String(snap.layers.length)) : t('sp.run').replace('{n}', String(pending))}
               </Button>
             </Flexbox>
@@ -218,7 +221,7 @@ function Body({ onClose, session, wb }: { onClose: () => void; session: SplitSes
             return (
               <Flexbox gap={8} key={g.id}>
                 <Text fontSize={12} type={'secondary'} weight={600}>{t(`sp.group.${g.id}`)}</Text>
-                {layers.map((l) => <Row key={l.id} layer={l} perImage={priceOf(l.id)} session={session} />)}
+                {layers.map((l) => <Row key={l.id} layer={l} perImage={priceOf(l.id)} session={session} canGenerate={!!snap.layoutReviewed} />)}
               </Flexbox>
             );
           })}
