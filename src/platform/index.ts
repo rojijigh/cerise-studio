@@ -1,3 +1,4 @@
+import { geminiAI } from './gemini.ts';
 import { createLocalPlatform } from './local.ts';
 import { indexedDb, memoryDb } from './localDb.ts';
 import type { PlatformServices } from './types.ts';
@@ -7,7 +8,7 @@ export type { PlatformServices } from './types.ts';
 let current: PlatformServices | null = null;
 
 /** Until the host app sets one, works are kept in this browser (see ./local.ts). */
-const platform = (): PlatformServices => (current ??= createLocalPlatform({ db: typeof indexedDB === 'undefined' ? memoryDb() : indexedDb() }));
+const platform = (): PlatformServices => (current ??= createLocalPlatform({ ai: geminiAI, db: typeof indexedDB === 'undefined' ? memoryDb() : indexedDb() }));
 
 /** Replace the platform the editor talks to (call before the app renders). */
 export const setPlatform = (platform: PlatformServices): void => {
