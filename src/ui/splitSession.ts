@@ -54,9 +54,9 @@ interface Hooks {
 }
 
 /** Five at once: the five full-canvas layers go out together, the close-ups follow while the first result is already on stage. */
-const PARALLEL = 5;
+const PARALLEL = 1;
 /** A failed draw is tried once more (transient upstream errors, rate limits); a sign-in problem or a stop is not retried. */
-const RETRIES = 1;
+const RETRIES = 0;
 
 /**
  * One picture being split with Nano Banana 3, kept open so it can be looked at and changed: layers are drawn one at a time or
