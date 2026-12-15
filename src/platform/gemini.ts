@@ -88,7 +88,13 @@ export const geminiAI: Partial<PlatformServices['ai']> = {
       credentials: 'omit',
       referrerPolicy: 'no-referrer',
     });
-    if (!response.ok) throw new Error(errorMessage(response.status));
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null) as { error?: { status?: unknown; message?: unknown } } | null;
+      const redact = (value: string) => value.split(token).join('[redacted]').replace(/AIza[A-Za-z0-9_-]{20,}/g, '[redacted]').replace(/https?:\/\/[^\s]+/g, '[link]').slice(0, 900);
+      const detail = typeof payload?.error?.message === 'string' ? redact(payload.error.message) : '';
+      const code = typeof payload?.error?.status === 'string' ? redact(payload.error.status) : '';
+      throw new Error('Google API HTTP ' + response.status + (code ? ' ' + code : '') + ': ' + errorMessage(response.status) + (detail ? ' Details: ' + detail : ''));
+    }
     const result = await response.json() as GoogleResponse;
     const part = result.candidates?.flatMap(c => c.content?.parts ?? []).find(p => !p.thought && p.inlineData?.data);
     if (!part?.inlineData?.data) throw new Error('Google returned no image. The request may still have been billed.');
