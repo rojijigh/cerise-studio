@@ -163,6 +163,7 @@ function Body({ onClose, session, wb }: { onClose: () => void; session: SplitSes
         <>
           {!snap.layoutReviewed && <div ref={calibrationRef}><FaceCalibration key={snap.sourceUrl} session={session} busy={snap.assembling} /></div>}
           {snap.layoutReviewed && <Text fontSize={12} type={'secondary'}>Face reference checked. Paid layer generation enabled.</Text>}
+          {todo > 0 && <Text fontSize={12} type={'secondary'}>Unfinished preview: missing layers use rough local cuts, which may misclassify armour, hair or facial features. Inspect the completed layers before paying to redraw anything.</Text>}
           <Flexbox gap={6}>
             <Tooltip title={`${t('sp.tier')}\n${t(`split.tier.${tier.id}.body`)}`}>
               <div>

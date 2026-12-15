@@ -127,6 +127,23 @@ describe('part building', () => {
       expect(opaque, p.id).toBeGreaterThan(30);
     }
   });
+  it('does not flood dark armour outlines into light hair merely because they touch', () => {
+    const img = syntheticCharacter();
+    // Recolour crown and tails to a warm hair shade that is not classified as skin.
+    for (let i = 0; i < img.data.length; i += 4) {
+      if (img.data[i] === 35 && img.data[i+1] === 28 && img.data[i+2] === 43) {
+        img.data[i] = 116; img.data[i+1] = 74; img.data[i+2] = 62;
+      }
+    }
+    // A dark arm/armour outline connected to the left hair mass below the neck.
+    for (let y = 270; y < 500; y++) for (let x = 25; x < 42; x++) {
+      img.data.set([20, 20, 23, 255], (y * img.width + x) * 4);
+    }
+    const layout = detectLayout(img)!;
+    const split = buildParts(img, layout);
+    expect(split.owner[350 * img.width + 30]).toBe(PART_IDS.indexOf('body') + 1);
+    expect(split.owner[350 * img.width + 75]).toBe(PART_IDS.indexOf('twintail_l') + 1);
+  });
   it('assigns every foreground pixel to exactly one part (exclusive ownership)', () => {
     const fg = extractForeground(img);
     let unowned = 0;

@@ -73,25 +73,7 @@ export function isSkin(r: number, g: number, b: number): boolean {
   return false;
 }
 
-function hsv(r: number, g: number, b: number): [number, number, number] {
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
-  const d = max - min;
-  let h = 0;
-  if (d > 0) {
-    if (max === r) h = ((g - b) / d) % 6;
-    else if (max === g) h = (b - r) / d + 2;
-    else h = (r - g) / d + 4;
-    h *= 60;
-    if (h < 0) h += 360;
-  }
-  return [h, max === 0 ? 0 : d / max, max / 255];
-}
 
-function isVividPink(r: number, g: number, b: number): boolean {
-  const [h, s, v] = hsv(r, g, b);
-  return s > 0.5 && v > 0.55 && (h > 300 || h < 10);
-}
 
 // ---------------------------------------------------------------------------
 // foreground
@@ -598,32 +580,30 @@ export function buildParts(img: RawImage, layoutIn: Layout): SplitResult {
     return [data[o], data[o + 1], data[o + 2]];
   };
 
-  // hair colour: non-skin pixels at the top of the head
-  let hr = 0;
-  let hg = 0;
-  let hb = 0;
+  // Learn a small palette from the crown, not an assumed universal hair colour.
+  // In particular, black linework and pink clothing must not automatically be
+  // allowed to flood into twintails. Without reliable samples, keep pixels on the body.
+  const bins = new Map<number, { n: number; r: number; g: number; b: number }>();
   let hn = 0;
-  for (let y = layout.bounds.y; y < Math.min(H, face.y + fh * 0.2); y++) {
-    for (let x = Math.max(0, face.x - fw * 0.4); x < Math.min(W, face.x + fw * 1.4); x++) {
-      const i = y * W + x;
-      if (!fg[i]) continue;
+  for (let y = Math.max(0, Math.floor(layout.bounds.y)); y < Math.min(H, Math.ceil(face.y + fh * 0.12)); y++) {
+    for (let x = Math.max(0, Math.floor(face.x - fw * 0.25)); x < Math.min(W, Math.ceil(face.x + fw * 1.25)); x++) {
+      if (!fg[y * W + x]) continue;
       const [r, g, b] = px(x, y);
       if (isSkin(r, g, b)) continue;
-      hr += r;
-      hg += g;
-      hb += b;
+      const key = (r >> 5) * 64 + (g >> 5) * 8 + (b >> 5);
+      const v = bins.get(key) ?? { n: 0, r: 0, g: 0, b: 0 };
+      v.n++; v.r += r; v.g += g; v.b += b;
+      bins.set(key, v);
       hn++;
     }
   }
-  const hair = hn > 20 ? [hr / hn, hg / hn, hb / hn] : null;
+  const palette = hn < 20 ? [] : [...bins.values()]
+    .filter(v => v.n >= Math.max(12, hn * 0.045))
+    .sort((a, b) => b.n - a.n).slice(0, 8)
+    .map(v => [v.r / v.n, v.g / v.n, v.b / v.n]);
   const hairlike = (r: number, g: number, b: number) => {
     if (isSkin(r, g, b)) return false;
-    if (isVividPink(r, g, b)) return true;
-    if (!hair) return true;
-    const dr = r - hair[0];
-    const dg = g - hair[1];
-    const db = b - hair[2];
-    return Math.sqrt(dr * dr + dg * dg + db * db) < 40 || (r + g + b) / 3 < 55;
+    return palette.some(c => (r-c[0])**2 + (g-c[1])**2 + (b-c[2])**2 < 30**2);
   };
 
   // per-column fringe line inside the face box: first run of >=4 skin pixels from the top
