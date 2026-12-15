@@ -4,7 +4,11 @@ import { useRef, useState, useSyncExternalStore } from 'react';
 
 import { configureGemini, geminiStatus } from '../../../platform/gemini.ts';
 import { isInsufficientCredits } from '../../../lib/billing.ts';
-import { formatCredits, formatUsd, imageCredits } from '../../../lib/imageCost.ts';
+import { formatUsd } from '../../../lib/imageCost.ts';
+
+// Google Gemini Nano Banana 3 standard output rates, checked 2026-12-15.
+// Microdollars for formatting only; these are not LobeHub credits or a billing cap.
+const googleOutputPrice = (id: string): number => layerResolution(id) === '2K' ? 50400 : 33600;
 import { layerResolution, TIERS, tierImages } from '../../../lib/splitPlan.ts';
 import { t } from '../../i18n.ts';
 import type { SplitLayerState, SplitSession } from '../../splitSession.ts';
@@ -44,6 +48,7 @@ function Row({ layer, perImage, session, canGenerate }: { layer: SplitLayerState
             {queued ? <Clock size={12} /> : running ? <Loader2 className="spin" size={12} /> : layer.status === 'done' ? <Check size={12} /> : layer.status === 'error' ? <AlertTriangle size={12} /> : null}
             <Text fontSize={12} type={layer.status === 'error' ? 'danger' : 'secondary'}>{t(`sp.status.${layer.status}`)}</Text>
             {layer.edited && <Tag size={'small'}>{t('sp.edited')}</Tag>}
+            {perImage !== undefined && <Text fontSize={11} type={'secondary'}>{layerResolution(layer.id)} · {formatUsd(perImage)} output</Text>}
           </Flexbox>
         </Flexbox>
         <Button disabled={running} icon={Pencil} onClick={() => setEditing((v) => !v)} size={'small'} title={t('sp.edit')} variant={editing ? 'secondary' : 'text'} />
@@ -53,7 +58,7 @@ function Row({ layer, perImage, session, canGenerate }: { layer: SplitLayerState
           icon={layer.status === 'idle' ? Sparkles : RefreshCw}
           onClick={() => session.regenerate(layer.id)}
           size={'small'}
-          title={perImage === undefined ? t('sp.regenNoPrice') : t('sp.regen').replace('{usd}', formatUsd(perImage))}
+          title={perImage === undefined ? 'Generate layer' : `Generate layer · ${formatUsd(perImage)} image output + tokens`}
           variant={'text'}
         />
       </Flexbox>
@@ -128,15 +133,15 @@ function Body({ onClose, session, wb }: { onClose: () => void; session: SplitSes
   const snap = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const [extrasOpen, setExtrasOpen] = useState(false);
   const calibrationRef = useRef<HTMLDivElement>(null);
-  const priceOf = (id: string) => imageCredits(wb.pricing, { inputImages: 1, resolution: layerResolution(id) });
+  const priceOf = googleOutputPrice;
   const pending = snap.layers.filter((l) => l.status === 'idle' || l.status === 'error').length;
   const todo = snap.layers.filter((l) => l.status !== 'done').length;
   const running = snap.layers.filter((l) => l.status === 'running' || l.status === 'queued').length;
   const doneCount = snap.layers.filter((l) => l.status === 'done').length;
   const tier = TIERS.find((x) => x.id === snap.tierId)!;
   const todoIds = snap.layers.filter((l) => l.status !== 'done').map((l) => l.id);
-  const prices = todoIds.map(priceOf);
-  const cost = prices.some((x) => x === undefined) ? undefined : prices.reduce<number>((a, b) => a + (b ?? 0), 0);
+  const cost = todoIds.reduce((sum, id) => sum + priceOf(id), 0);
+  const pendingCost = snap.layers.filter(l => l.status === 'idle' || l.status === 'error').reduce((sum, l) => sum + priceOf(l.id), 0);
 
   return (
     <Flexbox data-testid="split-session" gap={12}>
@@ -202,17 +207,15 @@ function Body({ onClose, session, wb }: { onClose: () => void; session: SplitSes
             {!snap.layoutReviewed && <div role="status" style={{ padding: 10, border: '1px solid #d6a34d', borderRadius: 8 }}><strong>Generation locked: confirm face first</strong><p style={{ margin: '6px 0' }}>Your Google request allowance is separate. Review the face masks and press Confirm face and rebuild crops to unlock generation.</p><button type="button" onClick={() => calibrationRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })}>Go to face calibration</button></div>}
             {!snap.layoutReviewed && snap.error && <Text type={'danger'}>{snap.error}</Text>}
             <Text data-testid="split-cost" fontSize={12} type={'secondary'}>
-              {todo === 0
-                ? t('sp.allDone')
-                : cost === undefined
-                  ? `${todo} layers remaining. Google API charges may apply.`
-                  : t('sp.pending').replace('{n}', String(todo)).replace('{usd}', formatUsd(cost)).replace('{credits}', formatCredits(cost))}
+              {todo === 0 ? t('sp.allDone') : `${todo} layers remaining · ${formatUsd(cost)} estimated image output cost`}
+            </Text>
+            <Text fontSize={12} type={'secondary'}>Google also bills reference images, prompt and thinking tokens. Estimate excludes these, taxes and any redraws; not a spending cap. <a href="https://ai.google.dev/gemini-api/docs/pricing#gemini-nano-banana-3" target="_blank" rel="noreferrer">Google pricing</a>
             </Text>
             <Flexbox gap={6} horizontal>
               {running > 0 && (
                 <Button data-testid="split-stop" icon={Square} onClick={() => session.stop()} size={'small'}>{t('sp.stop')}</Button>
               )}
-              <Button block disabled={pending === 0 || !snap.layoutReviewed} icon={Sparkles} id="split-run" loading={running > 0} onClick={() => { if (window.confirm('Send up to ' + pending + ' image requests to Google? Charges may apply, subject to your session request limit.')) session.run(); }} size={'small'} variant={'primary'}>
+              <Button block disabled={pending === 0 || !snap.layoutReviewed} icon={Sparkles} id="split-run" loading={running > 0} onClick={() => { if (window.confirm('Send up to ' + pending + ' image requests to Google? Estimated image output: ' + formatUsd(pendingCost) + ' for all pending layers, plus variable token charges. Your session request limit still applies.')) session.run(); }} size={'small'} variant={'primary'}>
                 {running > 0 ? t('sp.running').replace('{done}', String(doneCount)).replace('{total}', String(snap.layers.length)) : t('sp.run').replace('{n}', String(pending))}
               </Button>
             </Flexbox>
