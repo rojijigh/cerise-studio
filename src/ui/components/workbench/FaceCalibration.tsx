@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { symmetricFace } from '../../../core/faceSymmetry.ts';
 import type { Box, Layout } from '../../../core/types.ts';
 import type { SplitSession } from '../../splitSession.ts';
 
@@ -13,7 +14,8 @@ const features: { id: Feature; label: string; color: string }[] = [
 
 export function FaceCalibration({ session, busy }: { session: SplitSession; busy: boolean }) {
   const [initial] = useState(() => session.faceCalibration());
-  const [layout, setLayout] = useState<Layout | null>(() => initial ? structuredClone(initial.layout) : null);
+  const [layout, setLayout] = useState<Layout | null>(() => initial ? symmetricFace(structuredClone(initial.layout)) : null);
+  const [symmetry, setSymmetry] = useState(true);
   const [url, setUrl] = useState('');
   const [feature, setFeature] = useState<Feature>('face');
   const [start, setStart] = useState<{x:number;y:number} | null>(null);
@@ -39,6 +41,7 @@ export function FaceCalibration({ session, busy }: { session: SplitSession; busy
   return <section style={{ display: 'grid', gap: 10, border: '1px solid #a76b79', borderRadius: 10, padding: 10 }}>
     <strong>Check face detection · free</strong>
     <small>Correct the boxes on the original picture before any paid layer requests. Choose a feature, then tap its top-left and bottom-right corners. For the chin line, tap once just beneath the chin.</small>
+    <label style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 36 }}><input type="checkbox" checked={symmetry} onChange={e => { const enabled = e.target.checked; setSymmetry(enabled); setStart(null); setError(''); if (enabled) setLayout(symmetricFace(layout)); }} /> Symmetry lock (mirror eyes, centre mouth)</label>
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
       {features.map(f => <button type="button" key={f.id} onClick={() => select(f.id)} aria-pressed={feature === f.id} style={{ padding: '7px', border: '2px solid ' + f.color, background: feature === f.id ? '#75545f' : 'transparent', color: 'inherit', borderRadius: 6 }}>{f.label}</button>)}
     </div>
@@ -53,12 +56,14 @@ export function FaceCalibration({ session, busy }: { session: SplitSession; busy
       if (!start) { setStart(point); return; }
       const box:Box = { x:Math.min(start.x,point.x), y:Math.min(start.y,point.y), w:Math.abs(start.x-point.x), h:Math.abs(start.y-point.y) };
       if (box.w < 2 || box.h < 2) { setStart(null); return; }
-      setLayout({ ...layout, [feature]:box, ...(feature === 'face' ? { neckY:box.y+box.h, axisX:box.x+box.w/2 } : {}) });
+      const updated = { ...layout, [feature]:box, ...(feature === 'face' ? { neckY:box.y+box.h, axisX:box.x+box.w/2 } : {}) };
+      setLayout(symmetry ? symmetricFace(updated, feature === 'eyeL' || feature === 'eyeR' ? feature : undefined) : updated);
       setStart(null);
-      const next = features[features.findIndex(f=>f.id===feature)+1];
+      const next = symmetry && (feature === 'eyeL' || feature === 'eyeR') ? features.find(f=>f.id==='mouth') : features[features.findIndex(f=>f.id===feature)+1];
       if(next) setFeature(next.id);
     }}>
       <image href={url} width={width} height={height} />
+      {symmetry && <line x1={layout.face.x+layout.face.w/2} x2={layout.face.x+layout.face.w/2} y1={layout.face.y} y2={layout.neckY} stroke="#62cfff" strokeWidth={stroke} strokeDasharray={stroke*3+' '+stroke*2} pointerEvents="none" />}
       {features.map(f => {
         if(f.id==='neckY') return <line key={f.id} x1={view.x} x2={view.x+view.w} y1={layout.neckY} y2={layout.neckY} stroke={f.color} strokeWidth={stroke} strokeDasharray={stroke*4+' '+stroke*2}/>;
         const box=layout[f.id];
@@ -68,12 +73,12 @@ export function FaceCalibration({ session, busy }: { session: SplitSession; busy
     </svg>
     <div style={{ display:'flex', gap:8, flexWrap:'wrap' }}>
       <button type="button" onClick={()=>{setFull(v=>!v);setStart(null);}}>{full?'Zoom to head':'Full image'}</button>
-      <button type="button" onClick={()=>{setLayout(structuredClone(initial.layout));select('face');}}>Reset boxes</button>
+      <button type="button" onClick={()=>{setLayout(symmetry ? symmetricFace(structuredClone(initial.layout)) : structuredClone(initial.layout));select('face');}}>Reset boxes</button>
     </div>
     <button type="button" disabled={busy || saving || !!start} style={{ padding:10, fontWeight:600 }} onClick={async()=>{
       setSaving(true);
       setError('');
-      try { await session.confirmFaceLayout(layout); }
+      try { await session.confirmFaceLayout(symmetry ? symmetricFace(layout) : layout); }
       catch(e) { setError(e instanceof Error ? e.message : String(e)); }
       finally { setSaving(false); }
     }}>{saving?'Rebuilding crops…':busy?'Preparing preview…':'Confirm face and rebuild crops'}</button>
