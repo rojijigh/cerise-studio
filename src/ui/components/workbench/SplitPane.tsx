@@ -19,7 +19,7 @@ import { FaceCalibration } from './FaceCalibration.tsx';
 import type { Workbench } from './useWorkbench.ts';
 
 const HAIR_IDS = new Set(['back_hair', 'front_hair', 'hair_side_l', 'hair_side_r', 'hair_tip_l', 'hair_tip_r', 'ahoge']);
-const BODY_IDS = new Set(['body', 'arm_l', 'arm_r', 'skirt', 'leg_l', 'leg_r', 'tail']);
+const BODY_IDS = new Set(['body', 'body_inner', 'jacket_torso', 'arm_l', 'arm_r', 'skirt', 'leg_l', 'leg_r', 'tail']);
 const FACE_IDS = new Set(['face', 'brow', 'nose_shadow', 'blush']);
 
 const GROUPS: { id: 'hair' | 'body' | 'face' | 'eyes' | 'extra'; match: (id: string) => boolean }[] = [
@@ -43,7 +43,7 @@ function Row({ layer, perImage, session, canGenerate }: { layer: SplitLayerState
           {layer.thumb && <img alt="" src={layer.thumb} style={{ height: '100%', objectFit: 'contain', width: '100%' }} />}
         </div>
         <Flexbox flex={1} style={{ minWidth: 0 }}>
-          <Text ellipsis fontSize={13} weight={500}>{layer.label ?? t(`layer.${layer.id}`)}</Text>
+          <Text ellipsis fontSize={13} weight={500}>{layer.label ?? (layer.id === 'body_inner' ? 'Inner top / blouse' : layer.id === 'jacket_torso' ? 'Outer jacket / cardigan' : t(`layer.${layer.id}`))}</Text>
           <Flexbox align={'center'} gap={4} horizontal>
             {queued ? <Clock size={12} /> : running ? <Loader2 className="spin" size={12} /> : layer.status === 'done' ? <Check size={12} /> : layer.status === 'error' ? <AlertTriangle size={12} /> : null}
             <Text fontSize={12} type={layer.status === 'error' ? 'danger' : 'secondary'}>{t(`sp.status.${layer.status}`)}</Text>
@@ -179,6 +179,15 @@ function Body({ onClose, session, wb }: { onClose: () => void; session: SplitSes
                 />
               </div>
             </Tooltip>
+            {tier.id === 'ultra' && (
+              <div style={{ border: '1px solid currentColor', borderRadius: 8, padding: 10, display: 'grid', gap: 6 }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 36 }}>
+                  <input type="checkbox" checked={!!snap.outfitSplit} disabled={running > 0 || snap.assembling} onChange={e => session.setOutfitSplit(e.target.checked)} />
+                  Separate layered clothing
+                </label>
+                <Text fontSize={12} type={'secondary'}>For an open cardigan, jacket or vest over a shirt. Adds two 2K generations ({formatUsd(2 * googleOutputPrice('body_inner'))} image output + tokens). The original body stays intact until both new layers are drawn. The shirt sits behind the skirt, and the jacket sits in front. Leave off for single-piece outfits.</Text>
+              </div>
+            )}
             {tier.id === 'ultra' && (snap.detecting || snap.extras.length > 0) && (
               <Flexbox data-testid="split-extras" gap={6}>
                 <Flexbox align={'center'} aria-expanded={extrasOpen} data-testid="split-extras-toggle" gap={4} horizontal onClick={() => setExtrasOpen(!extrasOpen)} role={'button'} style={{ cursor: 'pointer' }}>

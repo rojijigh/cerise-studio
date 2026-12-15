@@ -15,6 +15,7 @@ import {
   FACE_COVER_LIMIT,
   LAYER_PREFIX,
   LAYERS,
+  OUTFIT_LAYERS,
   nearestRatio,
   opaqueShare,
   layerResolution,
@@ -187,7 +188,7 @@ export async function assembleSplit(ctx: SplitCtx, name: string, ids: SplitLayer
   // the model canvas is the size the model returned for a full-picture layer (the reference canvas until there is one)
   let aiW = ctx.ref.width;
   let aiH = ctx.ref.height;
-  const firstFull = ids.find((id) => (id in LAYERS || isCustomLayer(id)) && done.has(id));
+  const firstFull = ids.find((id) => (id in LAYERS || isCustomLayer(id)) && layerResolution(id) === '2K' && done.has(id));
   if (firstFull) {
     const bmp = await createImageBitmap(done.get(firstFull)!.file);
     aiW = bmp.width;
@@ -224,7 +225,7 @@ export async function assembleSplit(ctx: SplitCtx, name: string, ids: SplitLayer
 
   const placeLayer = async (id: SplitLayerId): Promise<Placed> => {
     const entry = done.get(id)!;
-    const key = `${id}:${fileKey(entry.file)}:${aiW}`;
+    const key = `${id}:${fileKey(entry.file)}:${aiW}x${aiH}`;
     const hit = cache.get(key);
     if (hit) return hit;
     const bmp = await createImageBitmap(entry.file);
@@ -232,7 +233,8 @@ export async function assembleSplit(ctx: SplitCtx, name: string, ids: SplitLayer
     let warn: string | undefined;
     const refineCtx = { face: faceRect, source: getScaledSource() };
     if (id in LAYERS || isCustomLayer(id)) {
-      const t = trimLayer(bmp);
+      // All full-reference outputs share a coordinate system, even when Google returns different resolutions.
+      const t = trimLayer(bmp, aiW, aiH);
       if (t) {
         const refined = refinePlacedLayer(id, canvasToRaw(t.canvas), t.x, t.y, refineCtx);
         if (refined) {
@@ -281,7 +283,17 @@ export async function assembleSplit(ctx: SplitCtx, name: string, ids: SplitLayer
     if (placed.warn) warnings[id] = placed.warn;
   }
 
+  // Do not replace the intact torso until BOTH new garments contain actual pixels.
+  // Partial or empty generations leave the existing body visible.
+  const outfitParts = new Set<string>(OUTFIT_LAYERS);
+  const outfitComplete = OUTFIT_LAYERS.every(id => parts.some(p => p.id === id));
+  if (outfitComplete) {
+    for (let i = parts.length - 1; i >= 0; i--) if (parts[i].id === 'body') parts.splice(i, 1);
+  } else {
+    for (let i = parts.length - 1; i >= 0; i--) if (outfitParts.has(parts[i].id)) parts.splice(i, 1);
+  }
   const drawnIds = new Set(ids.filter((id) => has(id) && !(/^eye_(sclera|iris|highlight|lashes)$/.test(id) && !eyeSplitComplete)));
+  if (outfitComplete) drawnIds.add('body');
   const replaced = new Set<string>();
   for (const id of drawnIds) for (const r of SUPERSEDES[id] ?? []) replaced.add(r);
   if (drawnIds.has('eye_l')) replaced.add('eye_l');
@@ -367,6 +379,8 @@ const BASE_META: Record<string, Meta> = {
   arm_r: { group: 'body', name: 'Right Arm', nameZh: '右臂', z: 4.5 },
   back_hair: { group: 'hair', name: 'Back Hair', nameZh: '后发', z: 1 },
   body: { group: 'body', name: 'Body & Legs', nameZh: '身体与双腿', z: 3 },
+  body_inner: { group: 'body', name: 'Inner top / blouse', nameZh: '内搭上衣', z: 3 },
+  jacket_torso: { group: 'body', name: 'Outer jacket / cardigan', nameZh: '外套衣身', z: 4.6 },
   eye_l: { group: 'face', name: 'Left Eye', nameZh: '左眼', z: 9 },
   eye_r: { group: 'face', name: 'Right Eye', nameZh: '右眼', z: 9 },
   blush: { group: 'face', name: 'Blush', nameZh: '腮红', z: 7.5 },
@@ -436,11 +450,13 @@ const shoulder = (p: PlacedLayer): [number, number] => {
 };
 
 /** Drops the model's faint stray pixels, then crops the layer to what is really drawn. Null when nothing is left. */
-function trimLayer(bmp: ImageBitmap): Omit<PlacedLayer, 'id'> | null {
+function trimLayer(bmp: ImageBitmap, width = bmp.width, height = bmp.height): Omit<PlacedLayer, 'id'> | null {
   const c = document.createElement('canvas');
-  c.width = bmp.width;
-  c.height = bmp.height;
-  c.getContext('2d', { willReadFrequently: true })!.drawImage(bmp, 0, 0);
+  c.width = width;
+  c.height = height;
+  const g = c.getContext('2d', { willReadFrequently: true })!;
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(bmp, 0, 0, width, height);
   return trimCanvas(c);
 }
 

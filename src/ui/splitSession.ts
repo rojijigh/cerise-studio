@@ -1,7 +1,7 @@
 import type { Layout } from '../core/types.ts';
 import { NotSignedInError } from '../platform/index.ts';
 import { scaleLayoutHint, type SplitLayoutHint } from '../lib/samples.ts';
-import { type DetectedPart, PACK_EXTRAS, TIERS, type Tier, tierForLayers } from '../lib/splitPlan.ts';
+import { type DetectedPart, OUTFIT_LAYERS, PACK_EXTRAS, TIERS, type Tier, tierForLayers } from '../lib/splitPlan.ts';
 import { type Assembled, assembleSplit, type DoneLayer, detectExtras, drawLayer, layerDefaultPrompt, type PlacedCache, prepareSplit, recalibrateSplit, type SplitCtx, type SplitLayerId } from './nbSplit.ts';
 
 export type LayerStatus = 'idle' | 'queued' | 'running' | 'done' | 'error';
@@ -26,6 +26,7 @@ export interface ExtraPart { checked: boolean; id: string; name: string; nameZh:
 export interface SplitSnapshot {
   assembling: boolean;
   layoutReviewed?: boolean;
+  outfitSplit?: boolean;
   /** a vision model is looking for accessories */
   detecting: boolean;
   error: string;
@@ -84,6 +85,7 @@ export class SplitSession {
   private extras: DetectedPart[] = [];
   private readonly chosen = new Set<string>();
   private detected = false;
+  private outfitSplit = false;
   /** while a split is being opened again, nothing may replace the model on the stage: its fine-tuning is kept until a layer is redrawn */
   private muted = false;
 
@@ -153,7 +155,8 @@ export class SplitSession {
     this.detected = true;
     this.snap = { ...this.snap, layoutReviewed: true };
     this.muted = opts.assemble === false;
-    this.setTier((opts.tierId as Tier['id'] | undefined) ?? tierForLayers([...layers.keys()]));
+    this.outfitSplit = OUTFIT_LAYERS.some(id => layers.has(id));
+    this.setTier(this.outfitSplit ? 'ultra' : (opts.tierId as Tier['id'] | undefined) ?? tierForLayers([...layers.keys()]));
     // accessories that came with the layers (a sample pack's ahoge, ears, tail) are listed and kept, as if they had been found
     if (this.tier.id === 'ultra') {
       for (const id of layers.keys()) {
@@ -173,7 +176,7 @@ export class SplitSession {
 
   /** What is needed to open this split again later: the picture it started from and the layers drawn so far. */
   exportState(): { layers: { file: File; id: SplitLayerId }[]; source: Blob; tierId: string } {
-    return { layers: [...this.done].map(([id, d]) => ({ file: d.file, id })), source: this.source, tierId: this.tier.id };
+    return { layers: [...this.done].filter(([id]) => this.outfitSplit || !(OUTFIT_LAYERS as readonly string[]).includes(id)).map(([id, d]) => ({ file: d.file, id })), source: this.source, tierId: this.tier.id };
   }
 
   dispose(): void {
@@ -255,6 +258,14 @@ export class SplitSession {
     void this.assemble();
   }
 
+  /** Optional paired clothing split. Never queues paid work by itself. */
+  setOutfitSplit(enabled: boolean): void {
+    if (this.tier.id !== 'ultra' || this.active || this.queue.length || this.assembling) return;
+    this.outfitSplit = enabled;
+    this.refresh();
+    void this.assemble();
+  }
+
   setPrompt(id: SplitLayerId, text: string): void {
     const s = this.state(id);
     this.states.set(id, { ...s, edited: text !== layerDefaultPrompt(id, this.tier.id, this.chosenExtras()), prompt: text });
@@ -301,7 +312,7 @@ export class SplitSession {
   }
 
   private ids(): SplitLayerId[] {
-    return [...this.tier.layers, ...(this.tier.id === 'ultra' ? this.chosenExtras().map((e) => e.id) : []), ...this.tier.closeups];
+    return [...this.tier.layers, ...(this.tier.id === 'ultra' ? [...this.chosenExtras().map((e) => e.id), ...(this.outfitSplit ? OUTFIT_LAYERS : [])] : []), ...this.tier.closeups];
   }
 
   private state(id: SplitLayerId): Omit<SplitLayerState, 'id'> {
@@ -405,6 +416,7 @@ export class SplitSession {
       ids,
       layers: ids.map((id) => ({ id, ...this.state(id), ...(names.has(id) ? { label: names.get(id) } : {}) })),
       tierId: this.tier.id,
+      outfitSplit: this.outfitSplit && this.tier.id === 'ultra',
       floorTierId: this.floorTier(),
     };
     for (const l of [...this.listeners]) l();
